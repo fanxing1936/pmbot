@@ -185,7 +185,7 @@ class Engine:
                      if x.strategy == o.strategy]
             if not again:
                 self._say((tag, o.strategy, o.event_id, "why"), "consumed",
-                          "   [%s] 这几档挂单已被本账户吃掉（%d 分钟内不重复计入）", tag, consumed.ttl // 60)
+                          "   [%s] 这几档挂单已被本账户吃掉（直到它们从盘口消失前不重复计入）", tag)
                 return
             o = again[0]
         res = acct.executor.execute_a1(ev, o, d.max_capital) if o.strategy == "A1"             else acct.executor.execute_a3(ev, o, d.max_capital)

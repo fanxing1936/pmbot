@@ -2,7 +2,10 @@
 
 真实下单后，被我们吃掉的那几档挂单就没了；模拟盘不会真的改动盘口，
 如果不记下来，同一个套利机会会被每分钟重复“买到”一次，模拟收益会虚高。
-这里记录模拟成交吃掉的数量，在一段时间内（默认 30 分钟）从之后拉到的盘口里扣掉。
+这里记录模拟成交吃掉的数量，从之后拉到的盘口里扣掉：
+- 只要这一价位一直挂在真实盘口上，就认为还是被我们吃掉的那批挂单，持续扣掉
+- 这一价位从真实盘口消失过（被别人吃掉 / 撤单）之后，再出现的挂单才算新的流动性
+- 另有一个很长的上限（默认 24 小时），防止记录无限累积
 宁可保守：即使对手方在同一价位补了单，也当作没有。
 """
 from __future__ import annotations
@@ -12,7 +15,7 @@ from dataclasses import replace
 
 from ..data.books import Book
 
-TTL_SEC = 1800
+TTL_SEC = 86400
 
 
 class ConsumedLiquidity:
@@ -37,6 +40,12 @@ class ConsumedLiquidity:
         if book is None or not self._q:
             return book
         now = now or time.time()
+
+        # 记录过的价位如果已经从真实盘口消失，说明那批挂单没了，以后同价位的新挂单不再扣
+        for side, levels in (("BUY", book.asks), ("SELL", book.bids)):
+            present = {round(p, 6) for p, _ in levels}
+            for k in [k for k in self._q if k[0] == book.token and k[1] == side and k[2] not in present]:
+                del self._q[k]
 
         def adj(levels, side):
             out = []

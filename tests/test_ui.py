@@ -45,8 +45,19 @@ def test_render_empty():
 
 def test_consumed_liquidity_prevents_double_fill():
     book = Book("t", asks=[(0.10, 50), (0.11, 100)], bids=[(0.09, 30)], ts_ms=0, min_size=5, tick=0.01)
-    c = ConsumedLiquidity(ttl=60)
+    c = ConsumedLiquidity(ttl=60)  # 短上限，测试过期
     c.record_fill(book, "BUY", 0.11, 80)      # 吃掉 0.10×50 + 0.11×30
     b2 = c.apply(book)
     assert b2.asks == [(0.11, 70)] and b2.bids == [(0.09, 30)]
     assert c.apply(book, now=time.time() + 120).asks == book.asks   # 过期后恢复
+
+
+def test_consumed_persists_while_level_stays_and_resets_when_gone():
+    book = Book("t", asks=[(0.10, 50)], bids=[], ts_ms=0, min_size=5, tick=0.01)
+    c = ConsumedLiquidity()
+    c.record_fill(book, "BUY", 0.10, 50)
+    later = time.time() + 3 * 3600
+    assert c.apply(book, now=later).asks == []               # 同一批挂单还在 → 几小时后仍算已吃掉
+    gone = Book("t", asks=[(0.12, 10)], bids=[], ts_ms=0, min_size=5, tick=0.01)
+    c.apply(gone, now=later)                                  # 0.10 这一档从盘口消失过
+    assert c.apply(book, now=later).asks == [(0.10, 50)]     # 之后再出现 → 新的流动性
