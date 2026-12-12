@@ -61,3 +61,11 @@ def test_consumed_persists_while_level_stays_and_resets_when_gone():
     gone = Book("t", asks=[(0.12, 10)], bids=[], ts_ms=0, min_size=5, tick=0.01)
     c.apply(gone, now=later)                                  # 0.10 这一档从盘口消失过
     assert c.apply(book, now=later).asks == [(0.10, 50)]     # 之后再出现 → 新的流动性
+
+
+def test_consumed_survives_restart(tmp_path):
+    book = Book("t", asks=[(0.10, 50)], bids=[], ts_ms=0, min_size=5, tick=0.01)
+    c = ConsumedLiquidity(path=tmp_path / "c.json")
+    c.record_fill(book, "BUY", 0.10, 20)
+    c2 = ConsumedLiquidity(path=tmp_path / "c.json")      # 模拟引擎重启
+    assert c2.apply(book).asks == [(0.10, 30)]

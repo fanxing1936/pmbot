@@ -52,7 +52,7 @@ def make_trader(cfg: Settings):
         from .execution.traders import LiveTrader
         return LiveTrader()
     from .execution.traders import PaperTrader
-    return PaperTrader()
+    return PaperTrader(account="shadow" if cfg.mode == "scan" else cfg.mode)
 
 
 @dataclass
@@ -93,7 +93,7 @@ class Engine:
         if cfg.mode in ("paper", "live") and cfg.scan.shadow_enabled:
             from .execution.traders import PaperTrader
             spf = Portfolio(cfg.db_path, "shadow", cfg.scan.shadow_bankroll_usd)
-            self.accounts.append(Account("shadow", cfg.scan.shadow_bankroll_usd, PaperTrader(), spf,
+            self.accounts.append(Account("shadow", cfg.scan.shadow_bankroll_usd, PaperTrader(account="shadow"), spf,
                                          RiskManager(cfg, spf)))
         self.events: list = []
         self.fee_by_token: dict[str, FeeSchedule] = {}

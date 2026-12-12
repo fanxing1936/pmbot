@@ -82,10 +82,14 @@ class PaperTrader:
     """模拟盘：下单时重新拉取最新盘口，按真实挂单撮合。链上操作（split/convert/redeem）只记日志。"""
     is_live = False
 
-    def __init__(self, http: Http | None = None):
+    def __init__(self, http: Http | None = None, account: str | None = None):
         from .liquidity import ConsumedLiquidity
         self.http = http or Http()
-        self.consumed = ConsumedLiquidity()   # 模拟成交吃掉的挂单，之后一段时间内从盘口里扣掉
+        path = None
+        if account:
+            from ..config import ROOT
+            path = ROOT / "data" / f"consumed_{account}.json"
+        self.consumed = ConsumedLiquidity(path=path)   # 模拟成交吃掉的挂单，之后一段时间内从盘口里扣掉
 
     def books(self, tokens: list[str]) -> dict[str, Book]:
         return self.consumed.apply_all(fetch_books(self.http, tokens, workers=2))
