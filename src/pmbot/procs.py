@@ -90,12 +90,19 @@ def start_background(mode: str = "scan") -> int:
     log = open(log_path(), "a", encoding="utf-8")
     kw: dict = {"stdout": log, "stderr": subprocess.STDOUT, "stdin": subprocess.DEVNULL, "env": env,
                 "cwd": str(ROOT)}
-    if os.name == "nt":
-        kw["creationflags"] = 0x00000008 | 0x00000200 | 0x08000000   # DETACHED | NEW_GROUP | NO_WINDOW
-    else:
-        kw["start_new_session"] = True
-    p = subprocess.Popen([sys.executable, "-m", "pmbot", "run", "--mode", mode], **kw)
-    log.close()
+    cmd = [sys.executable, "-m", "pmbot", "run", "--mode", mode]
+    try:
+        if os.name == "nt":
+            base = 0x00000008 | 0x00000200 | 0x08000000   # DETACHED | NEW_GROUP | NO_WINDOW
+            try:
+                # 脱离启动它的作业对象，否则启动它的终端 / 工具关闭时会被一起结束
+                p = subprocess.Popen(cmd, creationflags=base | 0x01000000, **kw)   # BREAKAWAY_FROM_JOB
+            except OSError:
+                p = subprocess.Popen(cmd, creationflags=base, **kw)
+        else:
+            p = subprocess.Popen(cmd, start_new_session=True, **kw)
+    finally:
+        log.close()
     return p.pid
 
 
