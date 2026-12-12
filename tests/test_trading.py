@@ -228,3 +228,18 @@ def test_equity_curve_and_sparkline(setup):
     st = equity_stats(curve, 1800)
     assert st["equity"] == pytest.approx(1790) and st["max_drawdown"] == pytest.approx(10 / 1800)
     assert len(sparkline([e for _, e in curve])) == 4
+
+
+def test_repeated_logs_are_throttled(caplog, tmp_path):
+    import logging
+
+    from pmbot.config import Settings
+    from pmbot.engine import Engine
+    eng = Engine.__new__(Engine)
+    eng._said = {}
+    with caplog.at_level(logging.INFO, logger="pmbot"):
+        for _ in range(5):
+            eng._say(("A1", "e1", "why"), "缩量", "   未执行：%s", "缩量")
+        eng._say(("A1", "e1", "why"), "别的原因", "   未执行：%s", "别的原因")
+    msgs = [r.getMessage() for r in caplog.records]
+    assert msgs.count("   未执行：缩量") == 1 and "   未执行：别的原因" in msgs

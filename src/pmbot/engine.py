@@ -29,6 +29,9 @@ log = logging.getLogger("pmbot")
 EDGE_SNAPSHOT_SEC = 300
 
 
+QUIET_SEC = 300
+
+
 def top_unit_edges(ev, books) -> tuple[float | None, float | None]:
     """最优一档上每套的边际优势（含费）。正数 = 有利可图。"""
     out = []
@@ -59,6 +62,7 @@ class Engine:
         self.cfg = cfg
         self.once = once
         self.stop = threading.Event()
+        self._said: dict = {}   # 日志去重：同一事件同一条消息，QUIET_SEC 内只记一次
         self.http = Http()
         self.ledger = Ledger(cfg.db_path)
         self.alert = Alerter(cfg.alerts.telegram)
@@ -145,6 +149,15 @@ class Engine:
             self.alert((bk or Backup(self.cfg)).run(reason))
         except Exception as e:  # noqa: BLE001 备份失败不影响交易
             log.warning("备份失败：%s", e)
+
+    def _say(self, key, sig: str, msg: str, *args) -> None:
+        """同一个机会每轮都会被扫到；内容不变时 QUIET_SEC 秒内只记一次日志，避免刷屏。"""
+        now = time.time()
+        last = self._said.get(key)
+        if last and last[0] == sig and now - last[1] < QUIET_SEC:
+            return
+        self._said[key] = (sig, now)
+        log.info(msg, *args)
 
     def _install_signals(self) -> None:
         """systemd stop（SIGTERM）、Windows 关闭控制台（SIGBREAK）都走正常退出流程，确保会备份。"""
@@ -234,14 +247,15 @@ class Engine:
         self.ledger.commit()
 
         for o in sorted(opps, key=lambda x: -x.profit):
-            log.info("[%s] %s | %d 条腿 | %.1f 股 | 投入 $%.2f → 利润 $%.2f (%.2f%%)%s", o.strategy, o.title[:50],
-                     o.n_legs, o.shares, o.capital, o.profit, o.profit_pct * 100,
-                     f" | 年化 {o.annualized * 100:.0f}%" if o.annualized else "")
+            self._say((o.strategy, o.event_id, "opp"), f"{o.shares:.0f}|{o.profit:.1f}",
+                      "[%s] %s | %d 条腿 | %.1f 股 | 投入 $%.2f → 利润 $%.2f (%.2f%%)%s", o.strategy, o.title[:50],
+                      o.n_legs, o.shares, o.capital, o.profit, o.profit_pct * 100,
+                      f" | 年化 {o.annualized * 100:.0f}%" if o.annualized else "")
             if not executor:
                 continue
             d = self.risk.check(strategy=o.strategy, event_id=o.event_id, capital=o.capital)
             if not d.ok:
-                log.info("   风控拦截：%s", d.reason)
+                self._say((o.strategy, o.event_id, "why"), d.reason, "   风控拦截：%s", d.reason)
                 continue
             ev = by_id[o.event_id]
             consumed = getattr(self.trader, "consumed", None)
@@ -250,7 +264,8 @@ class Engine:
                 again = [x for x in evaluate_event(ev, consumed.apply_all(books), sa, now_dt)
                          if x.strategy == o.strategy]
                 if not again:
-                    log.info("   模拟盘：这几档挂单已被本账户吃掉（%d 分钟内不重复计入）",
+                    self._say((o.strategy, o.event_id, "why"), "consumed",
+                              "   模拟盘：这几档挂单已被本账户吃掉（%d 分钟内不重复计入）",
                              consumed.ttl // 60)
                     continue
                 o = again[0]
@@ -259,7 +274,7 @@ class Engine:
             if res.ok or res.position_id:
                 self.alert(f"[{self.account}] {res.message}")
             else:
-                log.info("   未执行：%s", res.message)
+                self._say((o.strategy, o.event_id, "why"), res.message, "   未执行：%s", res.message)
         log.info("第 %d 轮：可评估事件 %d，盘口 %d，机会 %d，用时 %.1fs", scan_id, len(eligible), len(books),
                  len(opps), ts - t0)
         return last_edges
