@@ -42,23 +42,35 @@ def ensure_home() -> None:
 
 
 def set_yaml_value(section: str, key: str, value: str) -> None:
-    """改写 settings.yaml 里某一节下某一项的值（逐行处理，保留注释）。"""
+    """改写 settings.yaml 里某一节下某一项的值（逐行处理，保留注释）。
+
+    节不存在 → 在文件末尾新建；节存在但没有这一项 → 插到这一节的末尾。
+    """
     p = ROOT / "config" / "settings.yaml"
     lines = p.read_text(encoding="utf-8").splitlines()
-    in_sec = False
+    sec_start = sec_end = None
     for i, line in enumerate(lines):
-        if line and not line[0].isspace():
-            in_sec = line.split("#")[0].strip() == f"{section}:"
-            continue
-        if in_sec and line.strip().startswith(f"{key}:"):
-            indent = line[: len(line) - len(line.lstrip())]
-            comment = ""
-            if "#" in line:
-                comment = "  " + line[line.index("#"):]
-            lines[i] = f"{indent}{key}: {value}{comment}"
-            break
-    else:
+        if line and not line[0].isspace() and not line.lstrip().startswith("#"):
+            if sec_start is not None and sec_end is None:
+                sec_end = i
+            if line.split("#")[0].strip() == f"{section}:" and sec_start is None:
+                sec_start = i
+    if sec_start is None:
         lines += ["", f"{section}:", f"  {key}: {value}"]
+    else:
+        end = sec_end if sec_end is not None else len(lines)
+        for i in range(sec_start + 1, end):
+            if lines[i].strip().startswith(f"{key}:"):
+                line = lines[i]
+                indent = line[: len(line) - len(line.lstrip())]
+                comment = "  " + line[line.index("#"):] if "#" in line else ""
+                lines[i] = f"{indent}{key}: {value}{comment}"
+                break
+        else:
+            last = end
+            while last > sec_start + 1 and not lines[last - 1].strip():
+                last -= 1
+            lines.insert(last, f"  {key}: {value}")
     p.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 

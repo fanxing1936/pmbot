@@ -91,3 +91,19 @@ def test_set_yaml_value(tmp_path, monkeypatch):
     c.set_yaml_value("backup", "repo", '"me/pmbot-data"')
     t = f.read_text(encoding="utf-8")
     assert 'repo: "me/pmbot-data"  # 注释' in t and "telegram: false" in t
+
+
+def test_set_yaml_value_old_config_without_section(tmp_path, monkeypatch):
+    """回归：旧版配置没有 backup 节，连续设置两项不能生成重复的节。"""
+    import yaml
+
+    import pmbot.config as c
+    monkeypatch.setattr(c, "ROOT", tmp_path)
+    (tmp_path / "config").mkdir()
+    f = tmp_path / "config" / "settings.yaml"
+    f.write_text("mode: paper\nalerts:\n  telegram: false\n", encoding="utf-8")
+    c.set_yaml_value("backup", "repo", '"me/d"')
+    c.set_yaml_value("backup", "enabled", "true")
+    t = f.read_text(encoding="utf-8")
+    assert t.count("backup:") == 1
+    assert yaml.safe_load(t)["backup"] == {"repo": "me/d", "enabled": True}
