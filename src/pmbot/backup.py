@@ -62,6 +62,11 @@ class Backup:
             return
         self.dir.parent.mkdir(parents=True, exist_ok=True)
         _git(["clone", "--quiet", self.url, str(self.dir)], ROOT)
+        # 没有全局 git 身份时，提交会失败；只给这个备份仓库设一个不含个人信息的身份
+        r = subprocess.run(["git", "config", "user.email"], cwd=self.dir, capture_output=True, text=True)
+        if not r.stdout.strip():
+            _git(["config", "user.name", "pmbot-backup"], self.dir)
+            _git(["config", "user.email", "pmbot-backup@localhost"], self.dir)
 
     @staticmethod
     def create_private_repo(name: str) -> str:
