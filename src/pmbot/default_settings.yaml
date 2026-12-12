@@ -61,6 +61,12 @@ history:
 storage:
   db_path: data/scan.db
 
+backup:                          # 数据备份到 GitHub 私有仓库（从不备份 .env 私钥）
+  enabled: true
+  repo: ""                       # owner/name；运行 pmbot backup init 会自动创建私有仓库并填到这里
+  interval_hours: 6              # 定时备份间隔（防断电）；正常退出时也会备份
+  on_exit: true
+
 alerts:
   telegram: false                # 打开后需要在 .env 里填 TELEGRAM_BOT_TOKEN 和 TELEGRAM_CHAT_ID
 

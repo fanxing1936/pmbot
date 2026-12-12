@@ -5,8 +5,10 @@ __pycache__/
 build/
 dist/
 node_modules/
-data/
+/data/
 .env
 STOP
 *.log
 .pytest_cache/
+backup_repo/
+STOP_RUN

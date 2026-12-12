@@ -41,6 +41,27 @@ def ensure_home() -> None:
         shutil.copy(_PKG / "env.example", ex)
 
 
+def set_yaml_value(section: str, key: str, value: str) -> None:
+    """改写 settings.yaml 里某一节下某一项的值（逐行处理，保留注释）。"""
+    p = ROOT / "config" / "settings.yaml"
+    lines = p.read_text(encoding="utf-8").splitlines()
+    in_sec = False
+    for i, line in enumerate(lines):
+        if line and not line[0].isspace():
+            in_sec = line.split("#")[0].strip() == f"{section}:"
+            continue
+        if in_sec and line.strip().startswith(f"{key}:"):
+            indent = line[: len(line) - len(line.lstrip())]
+            comment = ""
+            if "#" in line:
+                comment = "  " + line[line.index("#"):]
+            lines[i] = f"{indent}{key}: {value}{comment}"
+            break
+    else:
+        lines += ["", f"{section}:", f"  {key}: {value}"]
+    p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 def load_env() -> None:
     """只从数据目录读取 .env（不读当前目录，避免误用别处的密钥文件）。"""
     from dotenv import load_dotenv
@@ -126,6 +147,14 @@ class HistoryCfg:
 
 
 @dataclass(frozen=True)
+class BackupCfg:
+    enabled: bool = True
+    repo: str = ""              # 私有数据仓库 owner/name
+    interval_hours: float = 6
+    on_exit: bool = True
+
+
+@dataclass(frozen=True)
 class AlertCfg:
     telegram: bool = False
 
@@ -142,6 +171,7 @@ class Settings:
     combos: ComboCfg = field(default_factory=ComboCfg)
     history: HistoryCfg = field(default_factory=HistoryCfg)
     alerts: AlertCfg = field(default_factory=AlertCfg)
+    backup: BackupCfg = field(default_factory=BackupCfg)
     db_path: Path = ROOT / "data" / "scan.db"
     history_db_path: Path = ROOT / "data" / "history.db"
     log_level: str = "INFO"
@@ -149,6 +179,11 @@ class Settings:
     @property
     def kill_switch(self) -> Path:
         return ROOT / self.risk.kill_switch_file
+
+    @property
+    def stop_request(self) -> Path:
+        """pmbot stop 写入这个文件，运行中的程序看到后正常退出（并备份）。"""
+        return ROOT / "STOP_RUN"
 
 
 def _abs(p: str | Path) -> Path:
@@ -184,6 +219,7 @@ def load_settings(path: str | Path | None = None, mode: str | None = None) -> Se
         combos=combos,
         history=hist,
         alerts=_mk(AlertCfg, raw.get("alerts")),
+        backup=_mk(BackupCfg, raw.get("backup")),
         db_path=_abs((raw.get("storage") or {}).get("db_path", "data/scan.db")),
         history_db_path=_abs(hist.db_path),
         log_level=raw.get("log_level", "INFO"),

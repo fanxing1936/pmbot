@@ -116,6 +116,40 @@ def cmd_kill(a) -> int:
     return 0
 
 
+def cmd_backup(a) -> int:
+    cfg = load_settings(a.config)
+    from .backup import Backup, BackupError, host_dir_name
+    from .config import set_yaml_value
+    try:
+        if a.action == "init":
+            con.print("将在你的 GitHub 账户下创建 [bold]私有[/] 仓库保存数据（交易记录不应放在公开仓库）。")
+            full = Backup.create_private_repo(a.name)
+            set_yaml_value("backup", "repo", f'"{full}"')
+            set_yaml_value("backup", "enabled", "true")
+            cfg = load_settings(a.config)
+            con.print(f"[green]备份仓库：github.com/{full}[/]（已写入 settings.yaml）")
+            con.print(Backup(cfg).run("初始化"))
+        elif a.action == "now":
+            con.print(Backup(cfg).run("手动"))
+        elif a.action == "restore":
+            con.print(Backup(cfg).restore(a.host, a.force))
+        elif a.action == "status":
+            con.print(f"备份：{'开启' if cfg.backup.enabled else '关闭'}；仓库：{cfg.backup.repo or '未设置'}；"
+                      f"本机目录名：{host_dir_name()}；间隔 {cfg.backup.interval_hours} 小时；退出时备份："
+                      f"{'是' if cfg.backup.on_exit else '否'}")
+    except BackupError as e:
+        con.print(f"[red]{e}[/]")
+        return 1
+    return 0
+
+
+def cmd_stop(a) -> int:
+    cfg = load_settings(a.config)
+    cfg.stop_request.write_text("stop\n", encoding="utf-8")
+    con.print("已发送停止请求：运行中的程序会在当前这一轮结束后退出，并在退出前备份数据（几秒到一分钟）。")
+    return 0
+
+
 def cmd_config(a) -> int:
     cfg = load_settings(a.config)
     con.print(Panel(_fmt_cfg(cfg), title="当前配置（config/settings.yaml）"))
@@ -192,6 +226,9 @@ MENU = [
     ("📈 扫描与组合报表（24 小时）", ["report"]),
     ("📚 历史数据", "history"),
     ("🛑 紧急停止：打开 / 关闭", "kill"),
+    ("⏹  停止后台运行的程序（先备份）", ["stop"]),
+    ("☁  立即备份数据到 GitHub", ["backup", "now"]),
+    ("☁  设置数据备份（创建私有仓库）", ["backup", "init"]),
     ("🩺 连接与配置检查", ["check"]),
     ("⏱  延迟测试（选 VPS 用）", ["latency"]),
     ("⚙  查看当前配置", ["config"]),
@@ -278,6 +315,14 @@ def build_parser() -> argparse.ArgumentParser:
     c.add_argument("--wallet", action="store_true", help="同时查询钱包余额（需要私钥）")
     c.set_defaults(fn=cmd_check)
 
+    b = sp.add_parser("backup", help="数据备份到 GitHub 私有仓库")
+    b.add_argument("action", choices=["init", "now", "restore", "status"])
+    b.add_argument("--name", default="pmbot-data", help="init：私有仓库名")
+    b.add_argument("--host", help="restore：从哪台机器的备份恢复（默认本机）")
+    b.add_argument("--force", action="store_true", help="restore：覆盖本地数据库（旧文件会改名保留）")
+    b.set_defaults(fn=cmd_backup)
+
+    sp.add_parser("stop", help="让后台运行的程序正常退出（会先备份）").set_defaults(fn=cmd_stop)
     sp.add_parser("config", help="查看当前配置").set_defaults(fn=cmd_config)
     sp.add_parser("latency", help="延迟测试").set_defaults(fn=cmd_latency)
     pr = sp.add_parser("paper-reset", help="重置模拟盘 / 影子模拟盘")

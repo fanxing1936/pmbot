@@ -52,7 +52,11 @@ pmbot history api                # 从官方接口抓取已结算市场的历史
 pmbot history github-download    # 下载 GitHub 数据集（体积大，下载前会再确认）
 pmbot history github-import      # 导入已下载的数据集
 pmbot history stats              # 查看数据来源和价格校准表
-pmbot kill on | off              # 打开 / 关闭紧急停止
+pmbot kill on | off              # 打开 / 关闭紧急停止（只停止开新仓）
+pmbot stop                       # 让后台运行的程序正常退出（退出前自动备份）
+pmbot backup init                # 创建私有 GitHub 仓库，开启自动备份
+pmbot backup now | status        # 立即备份 / 查看备份设置
+pmbot backup restore [--force]   # 从备份恢复数据（换电脑、上 VPS 时用）
 pmbot check                      # 检查网络连接和配置
 pmbot latency                    # 测到 Polymarket 的延迟（选 VPS 用）
 ```
@@ -87,6 +91,18 @@ pmbot latency                    # 测到 Polymarket 的延迟（选 VPS 用）
 这些数据用来做价格校准：统计某个价格区间的合约最后真正兑现的比例，用于修正组合策略的单腿概率。另外也统计互斥事件"所有结果都判 NO"的频率，作为 A1 的残余风险参考。
 
 历史数据里只有成交记录，没有盘口深度，所以**不能**用来回放 A1/A3 的套利。套利机会是否真实存在，要靠扫描阶段实时积累的数据来判断。
+
+## 数据备份
+
+运行 `pmbot backup init`，会用你本机已登录的 GitHub 账户创建一个**私有**仓库（默认名 `pmbot-data`），之后自动备份：
+
+- 备份时机：每 6 小时一次（防止断电丢数据），加上程序正常退出时一次（Ctrl+C、`pmbot stop`、systemd stop）
+- 备份内容：`scan.db`、`history.db`（压缩后）和 `settings.yaml`。**`.env` 私钥永远不会备份**
+- 每台机器单独一个目录，本机和 VPS 的备份互不覆盖
+- 程序会拒绝使用公开仓库做备份，因为交易记录不应该公开
+- 上 VPS 后，先 `gh auth login`，再 `pmbot backup restore --host <本机目录名>`，就能接着本机的数据继续积累
+
+如果直接结束进程或者断电，最多丢失最近一次定时备份之后的数据。
 
 ## 建议的使用顺序
 

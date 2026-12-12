@@ -131,25 +131,62 @@ class Engine:
             self.stop.wait(60 / max(1, self.cfg.combos.max_quotes_per_min))
 
     # ---------------------------------------------------------------- 主循环
+    def _backup_loop(self) -> None:
+        from .backup import Backup
+        bk = Backup(self.cfg)
+        while not self.stop.wait(self.cfg.backup.interval_hours * 3600):
+            self._do_backup(bk, "定时")
+
+    def _do_backup(self, bk=None, reason: str = "退出") -> None:
+        if not (self.cfg.backup.enabled and self.cfg.backup.repo):
+            return
+        from .backup import Backup
+        try:
+            self.alert((bk or Backup(self.cfg)).run(reason))
+        except Exception as e:  # noqa: BLE001 备份失败不影响交易
+            log.warning("备份失败：%s", e)
+
+    def _install_signals(self) -> None:
+        """systemd stop（SIGTERM）、Windows 关闭控制台（SIGBREAK）都走正常退出流程，确保会备份。"""
+        import signal
+        if threading.current_thread() is not threading.main_thread():
+            return
+        for name in ("SIGTERM", "SIGBREAK"):
+            if hasattr(signal, name):
+                signal.signal(getattr(signal, name), lambda *_: self.stop.set())
+
     def run(self) -> None:
         log.info("启动：模式 %s，资金基准 $%.0f，数据库 %s", self.cfg.mode, self.bankroll, self.cfg.db_path)
         if self.shadow:
             log.info("影子模拟盘已开启：用 $%.0f 模拟资金按扫到的机会买卖（账本 shadow，不影响 paper/live）",
                      self.bankroll)
+        if self.cfg.backup.enabled and not self.cfg.backup.repo:
+            log.warning("还没有设置数据备份仓库，数据只保存在本机。运行 pmbot backup init 开启自动备份")
+        self._install_signals()
+        self.cfg.stop_request.unlink(missing_ok=True)
         threading.Thread(target=self._refresher, daemon=True, name="events").start()
-        log.info("首次拉取事件列表中（约 1–2 分钟）……")
-        while not self.refreshed.wait(1):
-            if self.stop.is_set():
-                return
-        if self.trading and not self.once:
-            threading.Thread(target=self._exits_loop, daemon=True, name="exits").start()
-            if self.run_combos:
-                threading.Thread(target=self._combos_loop, daemon=True, name="combos").start()
-        executor = Executor(self.cfg, self.trader, self.pf) if self.trading else None
-        last_edges = 0.0
+        if not self.once and self.cfg.backup.enabled and self.cfg.backup.repo:
+            threading.Thread(target=self._backup_loop, daemon=True, name="backup").start()
         try:
+            log.info("首次拉取事件列表中（约 1–2 分钟）……")
+            while not self.refreshed.wait(1):
+                if self.stop.is_set():
+                    return
+            if self.trading and not self.once:
+                threading.Thread(target=self._exits_loop, daemon=True, name="exits").start()
+                if self.run_combos:
+                    threading.Thread(target=self._combos_loop, daemon=True, name="combos").start()
+            executor = Executor(self.cfg, self.trader, self.pf) if self.trading else None
+            last_edges = 0.0
             while not self.stop.is_set():
-                last_edges = self._tick(executor, last_edges)
+                if self.cfg.stop_request.exists():
+                    log.info("收到 pmbot stop 请求，正在退出")
+                    self.cfg.stop_request.unlink(missing_ok=True)
+                    break
+                try:
+                    last_edges = self._tick(executor, last_edges)
+                except Exception as e:  # noqa: BLE001 单轮出错不让程序退出，下一轮重试
+                    log.exception("本轮扫描出错：%s", e)
                 if self.once:
                     break
                 self.stop.wait(self.cfg.scan.interval_sec)
@@ -161,6 +198,9 @@ class Engine:
                 except Exception as e:  # noqa: BLE001
                     log.warning("退出时撤单失败：%s", e)
             self.ledger.close()
+            if self.cfg.backup.on_exit and not self.once:
+                log.info("退出前备份数据……")
+                self._do_backup(reason="退出")
             log.info("已停止")
 
     def _tick(self, executor, last_edges: float) -> float:
