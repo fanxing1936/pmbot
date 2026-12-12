@@ -1,0 +1,96 @@
+/* pmbot 全屏界面。配色参考 ai-hedge-fund：
+   绿 = 盈利 / 你选中的东西；青 = 数据与参考线；红只用于亏损和回撤；其余保持安静。 */
+
+Screen {
+    background: #0b100e;
+    color: #d9e6e0;
+}
+
+* {
+    scrollbar-background: #0b100e;
+    scrollbar-background-hover: #0b100e;
+    scrollbar-background-active: #0b100e;
+    scrollbar-color: #1f2b25;
+    scrollbar-color-hover: #2b3a32;
+    scrollbar-color-active: #2bd97c;
+    scrollbar-size-vertical: 1;
+}
+
+Footer { background: #0e1512; color: #5f7268; }
+FooterKey { background: #0e1512; color: #8aa79b; }
+FooterKey > .footer-key--key { color: #2bd97c; background: #0e1512; }
+FooterKey > .footer-key--description { color: #8aa79b; background: #0e1512; }
+Toast { background: #14201b; }
+
+.pane { padding: 1 3; }
+.hint { color: #5f7268; }
+.hidden { display: none; }
+
+/* ---------------- 首页 ---------------- */
+#home { align: center middle; width: 100%; height: 100%; }
+#home-inner { width: 72; height: auto; }
+#wordmark { width: 100%; content-align: center middle; text-align: center; }
+#rule { width: 100%; text-align: center; color: #2bd97c; margin-bottom: 1; }
+#tagline { width: 100%; text-align: center; color: #5f7268; margin-bottom: 1; }
+#home-status { border: round #1f2b25; padding: 0 2; margin-bottom: 1; height: auto; }
+
+OptionList {
+    background: transparent;
+    border: none;
+    height: auto;
+    max-height: 24;
+    padding: 0;
+}
+OptionList:focus { border: none; background: transparent; }
+OptionList > .option-list--option-highlighted {
+    background: #14201b;
+    color: #2bd97c;
+    text-style: bold;
+}
+OptionList > .option-list--separator { color: #1f2b25; }
+
+/* ---------------- 统计卡片 ---------------- */
+.tiles { height: auto; margin-bottom: 1; }
+.tiles > Static {
+    width: 1fr;
+    height: auto;
+    border: round #1f2b25;
+    padding: 0 0;
+    margin-right: 1;
+    text-align: center;
+    content-align: center middle;
+}
+
+/* ---------------- 图表与表格 ---------------- */
+.box {
+    border: round #1f2b25;
+    padding: 0 1;
+    height: auto;
+    border-title-color: #8aa79b;
+    border-subtitle-color: #5f7268;
+    margin-bottom: 1;
+}
+.box:focus-within { border: round #2b3a32; }
+
+#title-line { height: auto; margin-bottom: 1; }
+
+DataTable {
+    background: transparent;
+    height: auto;
+    max-height: 18;
+}
+DataTable > .datatable--header { background: #0e1512; color: #5f7268; text-style: bold; }
+DataTable > .datatable--cursor { background: #14201b; color: #2bd97c; }
+DataTable > .datatable--hover { background: #101814; }
+DataTable > .datatable--even-row { background: #0d1311; }
+
+#radar-table { max-height: 100%; height: 1fr; }
+#split { height: auto; }
+#split > .box { width: 1fr; }
+#outcomes { width: 30; height: auto; max-height: 22; border-right: solid #1f2b25; margin-right: 1; }
+#price-wrap { height: auto; }
+
+RichLog { background: #0b100e; height: 1fr; border: round #1f2b25; padding: 0 1; }
+#run-menu { margin-bottom: 1; }
+#run-status { height: auto; margin-bottom: 1; }
+#report-body { height: auto; }

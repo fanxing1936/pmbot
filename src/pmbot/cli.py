@@ -53,6 +53,9 @@ def cmd_run(a) -> int:
     except KeyboardInterrupt:
         eng.stop.set()
         con.print("[yellow]已停止[/]")
+    except RuntimeError as e:
+        con.print(f"[red]{e}[/]")
+        return 1
     return 0
 
 
@@ -143,7 +146,23 @@ def cmd_backup(a) -> int:
     return 0
 
 
+def cmd_start(a) -> int:
+    from .procs import log_path, start_background
+    try:
+        pid = start_background(a.mode)
+    except RuntimeError as e:
+        con.print(f"[red]{e}[/]")
+        return 1
+    con.print(f"已在后台启动（PID {pid}，模式 {a.mode}），关掉终端也会继续运行。日志：{log_path()}")
+    con.print("查看：pmbot（全屏界面）或 pmbot status；停止：pmbot stop")
+    return 0
+
+
 def cmd_stop(a) -> int:
+    from .procs import running
+    if not running():
+        con.print("[yellow]没有正在运行的引擎[/]")
+        return 0
     cfg = load_settings(a.config)
     cfg.stop_request.write_text("stop\n", encoding="utf-8")
     con.print("已发送停止请求：运行中的程序会在当前这一轮结束后退出，并在退出前备份数据（几秒到一分钟）。")
@@ -226,6 +245,7 @@ MENU = [
     ("📈 扫描与组合报表（24 小时）", ["report"]),
     ("📚 历史数据", "history"),
     ("🛑 紧急停止：打开 / 关闭", "kill"),
+    ("▶  后台启动扫描 + 影子模拟盘", ["start", "--mode", "scan"]),
     ("⏹  停止后台运行的程序（先备份）", ["stop"]),
     ("☁  立即备份数据到 GitHub", ["backup", "now"]),
     ("☁  设置数据备份（创建私有仓库）", ["backup", "init"]),
@@ -322,6 +342,9 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--force", action="store_true", help="restore：覆盖本地数据库（旧文件会改名保留）")
     b.set_defaults(fn=cmd_backup)
 
+    st = sp.add_parser("start", help="在后台启动引擎（关掉终端也继续运行）")
+    st.add_argument("--mode", choices=["scan", "paper"], default="scan")
+    st.set_defaults(fn=cmd_start)
     sp.add_parser("stop", help="让后台运行的程序正常退出（会先备份）").set_defaults(fn=cmd_stop)
     sp.add_parser("config", help="查看当前配置").set_defaults(fn=cmd_config)
     sp.add_parser("latency", help="延迟测试").set_defaults(fn=cmd_latency)
@@ -329,7 +352,8 @@ def build_parser() -> argparse.ArgumentParser:
     pr.add_argument("--account", choices=["paper", "shadow"], default="paper")
     pr.add_argument("--yes", action="store_true")
     pr.set_defaults(fn=cmd_paper_reset)
-    sp.add_parser("menu", help="可视化菜单（默认）")
+    m = sp.add_parser("menu", help="全屏界面（默认）")
+    m.add_argument("--classic", action="store_true", help="旧版问答式菜单（终端不支持全屏界面时用）")
     return p
 
 
@@ -338,8 +362,15 @@ def main(argv: list[str] | None = None) -> int:
     from .config import ensure_home
     ensure_home()
     args = build_parser().parse_args(argv)
-    if not args.cmd or args.cmd == "menu":
+    if args.cmd == "menu" and args.classic:
         return menu()
+    if not args.cmd or args.cmd == "menu":
+        try:
+            from .tui.app import run_tui
+        except ImportError as e:   # 缺少 textual 时退回旧菜单
+            con.print(f"[yellow]全屏界面不可用（{e}），改用旧版菜单[/]")
+            return menu()
+        return run_tui()
     return args.fn(args)
 
 

@@ -1,6 +1,6 @@
 [project]
 name = "pmbot"
-version = "0.3.1"
+version = "0.4.0"
 description = "Polymarket 互斥整套套利 + 组合错价程序（扫描 / 模拟盘 / 实盘）"
 requires-python = ">=3.11"
 dependencies = [
@@ -10,6 +10,7 @@ dependencies = [
   "polymarket-client==0.23.0",
   "rich>=13",
   "questionary>=2",
+  "textual>=1.0",
   "pyarrow>=15",
   "zstandard>=0.22",
 ]
@@ -32,4 +33,4 @@ testpaths = ["tests"]
 pythonpath = ["src"]
 
 [tool.setuptools.package-data]
-pmbot = ["default_settings.yaml", "env.example"]
+pmbot = ["default_settings.yaml", "env.example", "tui/*.tcss"]

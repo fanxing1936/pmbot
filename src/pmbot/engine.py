@@ -156,6 +156,13 @@ class Engine:
                 signal.signal(getattr(signal, name), lambda *_: self.stop.set())
 
     def run(self) -> None:
+        if self.once:
+            return self._run()
+        from .procs import RunLock
+        with RunLock(self.cfg.mode):
+            self._run()
+
+    def _run(self) -> None:
         log.info("启动：模式 %s，资金基准 $%.0f，数据库 %s", self.cfg.mode, self.bankroll, self.cfg.db_path)
         if self.shadow:
             log.info("影子模拟盘已开启：用 $%.0f 模拟资金按扫到的机会买卖（账本 shadow，不影响 paper/live）",
@@ -237,6 +244,16 @@ class Engine:
                 log.info("   风控拦截：%s", d.reason)
                 continue
             ev = by_id[o.event_id]
+            consumed = getattr(self.trader, "consumed", None)
+            if consumed is not None:
+                # 模拟盘：扣掉本账户之前已经“吃掉”的挂单后重新评估，避免同一档挂单被重复买到
+                again = [x for x in evaluate_event(ev, consumed.apply_all(books), sa, now_dt)
+                         if x.strategy == o.strategy]
+                if not again:
+                    log.info("   模拟盘：这几档挂单已被本账户吃掉（%d 分钟内不重复计入）",
+                             consumed.ttl // 60)
+                    continue
+                o = again[0]
             res = executor.execute_a1(ev, o, d.max_capital) if o.strategy == "A1" \
                 else executor.execute_a3(ev, o, d.max_capital)
             if res.ok or res.position_id:

@@ -83,14 +83,20 @@ class PaperTrader:
     is_live = False
 
     def __init__(self, http: Http | None = None):
+        from .liquidity import ConsumedLiquidity
         self.http = http or Http()
+        self.consumed = ConsumedLiquidity()   # 模拟成交吃掉的挂单，之后一段时间内从盘口里扣掉
 
     def books(self, tokens: list[str]) -> dict[str, Book]:
-        return fetch_books(self.http, tokens, workers=2)
+        return self.consumed.apply_all(fetch_books(self.http, tokens, workers=2))
 
     def post_batch(self, orders: list[OrderReq]) -> list[Fill]:
         bk = self.books(list({o.token for o in orders}))
-        return [simulate_fill(bk.get(o.token), o) for o in orders]
+        fills = [simulate_fill(bk.get(o.token), o) for o in orders]
+        for o, f in zip(orders, fills):
+            if f.ok and bk.get(o.token) is not None:
+                self.consumed.record_fill(bk[o.token], o.side, o.price, f.shares)
+        return fills
 
     def split(self, condition_id: str, amount: float) -> None:
         log.info("[模拟] split %.2f pUSD @ %s", amount, condition_id[:10])

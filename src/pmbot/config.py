@@ -167,6 +167,12 @@ class BackupCfg:
 
 
 @dataclass(frozen=True)
+class UICfg:
+    cn_colors: bool = False     # true = 红涨绿跌（A 股习惯）；false = 绿涨红跌（国际习惯，默认）
+    refresh_sec: float = 10     # 界面自动刷新间隔
+
+
+@dataclass(frozen=True)
 class AlertCfg:
     telegram: bool = False
 
@@ -184,6 +190,7 @@ class Settings:
     history: HistoryCfg = field(default_factory=HistoryCfg)
     alerts: AlertCfg = field(default_factory=AlertCfg)
     backup: BackupCfg = field(default_factory=BackupCfg)
+    ui: UICfg = field(default_factory=UICfg)
     db_path: Path = ROOT / "data" / "scan.db"
     history_db_path: Path = ROOT / "data" / "history.db"
     log_level: str = "INFO"
@@ -232,6 +239,7 @@ def load_settings(path: str | Path | None = None, mode: str | None = None) -> Se
         history=hist,
         alerts=_mk(AlertCfg, raw.get("alerts")),
         backup=_mk(BackupCfg, raw.get("backup")),
+        ui=_mk(UICfg, raw.get("ui")),
         db_path=_abs((raw.get("storage") or {}).get("db_path", "data/scan.db")),
         history_db_path=_abs(hist.db_path),
         log_level=raw.get("log_level", "INFO"),

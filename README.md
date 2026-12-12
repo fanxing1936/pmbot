@@ -52,6 +52,9 @@ pmbot history api                # 从官方接口抓取已结算市场的历史
 pmbot history github-download    # 下载 GitHub 数据集（体积大，下载前会再确认）
 pmbot history github-import      # 导入已下载的数据集
 pmbot history stats              # 查看数据来源和价格校准表
+pmbot                            # 全屏界面：总览（权益 K 线）、机会雷达、事件 K 线、运行控制、报表、工具
+pmbot menu --classic             # 旧版问答式菜单（终端不支持全屏界面时用）
+pmbot start [--mode scan|paper]  # 后台启动引擎（关掉终端也继续运行，同一时间只允许一个）
 pmbot kill on | off              # 打开 / 关闭紧急停止（只停止开新仓）
 pmbot stop                       # 让后台运行的程序正常退出（退出前自动备份）
 pmbot backup init                # 创建私有 GitHub 仓库，开启自动备份

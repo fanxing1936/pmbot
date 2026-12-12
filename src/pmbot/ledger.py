@@ -34,7 +34,8 @@ CREATE INDEX IF NOT EXISTS ix_ep_open ON episodes(open, strategy, event_id);
 class Ledger:
     def __init__(self, path: Path):
         path.parent.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(path)
+        self.db = sqlite3.connect(path, timeout=30, check_same_thread=False)
+        self.db.execute("PRAGMA journal_mode=WAL")   # 让界面可以同时读取，不阻塞写入
         self.db.executescript(SCHEMA)
         # 上次运行没关闭的 episode 一律关闭（中间断过，持续时间不可信）
         self.db.execute("UPDATE episodes SET open=0 WHERE open=1")

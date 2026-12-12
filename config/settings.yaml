@@ -67,6 +67,10 @@ backup:                          # 数据备份到 GitHub 私有仓库（从不�
   interval_hours: 6              # 定时备份间隔（防断电）；正常退出时也会备份
   on_exit: true
 
+ui:                              # 全屏界面
+  cn_colors: false               # true = 红涨绿跌（A 股习惯）；false = 绿涨红跌
+  refresh_sec: 10                # 自动刷新间隔（秒）
+
 alerts:
   telegram: false                # 打开后需要在 .env 里填 TELEGRAM_BOT_TOKEN 和 TELEGRAM_CHAT_ID
 
