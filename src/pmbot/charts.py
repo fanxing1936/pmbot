@@ -12,18 +12,18 @@ from typing import Callable, Sequence
 from rich.cells import cell_len
 from rich.text import Text
 
-# ai-hedge-fund 风格的配色：绿 = 涨/盈利，红 = 跌/亏损，青 = 数据/参考线，其余保持安静
+# 深灰黑白配色；彩色只用于重要内容（涨跌、盈亏、风险提示、买卖标记）
 GREEN = "#2bd97c"
 RED = "#f87171"
 CYAN = "#22d3ee"
 YELLOW = "#fbbf24"
-TEXT = "#d9e6e0"
-BRIGHT = "#f2f7f4"
-MUTED = "#5f7268"
-FAINT = "#2b3a32"
-BG = "#0b100e"
-REF = "#1f7a8a"     # 参考线标签
-BASE = "#26302b"    # 基准线：淡灰实线
+TEXT = "#d4d4d4"
+BRIGHT = "#f5f5f5"
+MUTED = "#7c7f85"
+FAINT = "#3a3c40"
+BG = "#141516"
+REF = "#a0a3a8"     # 参考线标签
+BASE = "#2e3033"    # 基准线：淡灰实线
 CANDLE_UP = "#4fd18b"     # 蜡烛配色：柔和的绿 / 红
 CANDLE_DOWN = "#f0716b"
 MA_DOT = "#38bdf8"
@@ -195,7 +195,7 @@ def render_candles(
         v = lo + ((height - 1 - row) * 2 + 0.5) / (levels - 1) * (hi - lo)
         labels[row] = (fmt(v), MUTED)
     if ref_row is not None:
-        labels[ref_row] = (f"{fmt(ref)} {ref_label}".rstrip(), CYAN)
+        labels[ref_row] = (f"{fmt(ref)} {ref_label}".rstrip(), REF)
     last_row = height - 1 - sub(last.close) // 2
     last_color = colors.up if last.up else colors.down
     labels[last_row] = (f" {fmt(last.close)} ", f"bold {BG} on {last_color}")

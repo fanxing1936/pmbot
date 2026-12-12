@@ -222,7 +222,7 @@ class DashboardScreen(Screen):
         c = app.palette
         tabs = Text()
         for i, (_, n) in enumerate(ACCOUNTS):
-            tabs.append(f" {i + 1} {n} ", style=f"bold {GREEN} on #14201b" if i == self.acc_idx else MUTED)
+            tabs.append(f" {i + 1} {n} ", style=f"bold {BRIGHT} on #2a2c2f" if i == self.acc_idx else MUTED)
             tabs.append("  ")
         tabs.append("   ")
         tabs.append_text(engine_line())
@@ -243,7 +243,7 @@ class DashboardScreen(Screen):
 
         pos = self.query_one("#pos", DataTable)
         pos.clear()
-        status_names = {"open": ("持有", CYAN), "closed": ("已卖出", TEXT), "settled": ("已结算", TEXT),
+        status_names = {"open": ("持有", BRIGHT), "closed": ("已卖出", TEXT), "settled": ("已结算", TEXT),
                         "rolled_back": ("已回滚", YELLOW)}
         for r in app.reader.positions(mode):
             pid, strat, status, title, shares, cost, payout, proceeds, pnl, opened = r
