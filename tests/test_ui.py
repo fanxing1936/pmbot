@@ -35,7 +35,7 @@ def test_render_candles_fits_width_and_marks():
                               sells={78: ("▼", "magenta")})
         assert all(cell_len(r.plain) <= width + 2 for r in rows), width
         joined = "\n".join(r.plain for r in rows)
-        assert "初始资金" in joined and any(ch in joined for ch in "█▀▄")
+        assert "初始资金" in joined and any(ch in joined for ch in "▐▌▗▖▝▘")
     assert "▲" in joined and "▼" in joined
 
 

@@ -22,7 +22,11 @@ BRIGHT = "#f2f7f4"
 MUTED = "#5f7268"
 FAINT = "#2b3a32"
 BG = "#0b100e"
-REF = "#1f7a8a"     # 参考线：暗青色虚线
+REF = "#1f7a8a"     # 参考线标签
+BASE = "#26302b"    # 基准线：淡灰实线
+CANDLE_UP = "#4fd18b"     # 蜡烛配色：柔和的绿 / 红
+CANDLE_DOWN = "#f0716b"
+MA_DOT = "#38bdf8"
 
 
 @dataclass(frozen=True)
@@ -41,13 +45,13 @@ class Candle:
 
 @dataclass(frozen=True)
 class Colors:
-    up: str = GREEN
-    down: str = RED
+    up: str = CANDLE_UP
+    down: str = CANDLE_DOWN
 
     @classmethod
     def from_setting(cls, cn_style: bool) -> "Colors":
         """cn_style=True：红涨绿跌（A 股习惯）。"""
-        return cls(up=RED, down=GREEN) if cn_style else cls()
+        return cls(up=CANDLE_DOWN, down=CANDLE_UP) if cn_style else cls()
 
 
 def _time_fmt(span: float, bucket: float) -> Callable[[float], str]:
@@ -103,9 +107,11 @@ def render_candles(
     # ---- 先粗算右侧坐标轴宽度，决定能放多少根蜡烛
     est_gutter = max(cell_len(fmt(c.close)) for c in (candles[0], candles[-1])) + 4 +         (cell_len(ref_label) + 1 if ref_label else 0)
     plot_w = max(10, width - est_gutter)
-    body_w = 1   # 实体一格宽（两格并排显得臃肿）
-    step = body_w      # 蜡烛之间不留间隔，直接相连
-    slots = max(1, (plot_w + 1) // step)
+    # 每根蜡烛占两格，用左右半格方块拼成：实体正好一格宽、居中在两格的交界上，
+    # 两侧各留半格空隙；影线用两侧的 1/8 竖条拼成居中的细线
+    body_w = 2
+    step = 2
+    slots = max(1, plot_w // step)
     shown = list(candles[-slots:])
     offset = len(candles) - len(shown)
     avg = moving_average(candles, ma)[offset:] if ma and len(candles) >= ma else [None] * len(shown)
@@ -137,7 +143,7 @@ def render_candles(
     if ref is not None:
         ref_row = height - 1 - sub(ref) // 2
         for x in range(plot_w):
-            put(ref_row, x, "┄", REF)
+            put(ref_row, x, "─", BASE)
 
     left_pad = plot_w - ((len(shown) - 1) * step + body_w)
     xs = [left_pad + i * step for i in range(len(shown))]
@@ -146,10 +152,12 @@ def render_candles(
     for i, v in enumerate(avg):
         if v is None:
             continue
-        r = height - 1 - sub(v) // 2
-        for x in range(xs[i], xs[i] + step):
-            if x < plot_w and grid[r][x][0] in (" ", "┄"):
-                put(r, x, "·", CYAN)
+        # 每格一个点：左格取和上一根的中间值，让点线更连贯
+        prev = avg[i - 1] if i > 0 and avg[i - 1] is not None else v
+        for x, val in ((xs[i], (prev + v) / 2), (xs[i] + 1, v)):
+            rr = height - 1 - sub(val) // 2
+            if x < plot_w and grid[rr][x][0] in (" ", "─"):
+                put(rr, x, "•", MA_DOT)
 
     for i, c in enumerate(shown):
         color = colors.up if c.up else colors.down
@@ -160,13 +168,13 @@ def render_candles(
             ub, lb = b0 <= upper <= b1, b0 <= lower <= b1
             uw, lw = w0 <= upper <= w1, w0 <= lower <= w1
             if ub and lb:
-                chs = "█" * body_w
+                chs = "▐▌"
             elif ub:
-                chs = "▀" * body_w
+                chs = "▝▘"
             elif lb:
-                chs = "▄" * body_w
+                chs = "▗▖"
             elif uw or lw:
-                chs = "▕▏" if body_w == 2 else ("│" if uw and lw else "╵" if uw else "╷")
+                chs = "▕▏"
             else:
                 continue
             for k, ch in enumerate(chs):
@@ -215,7 +223,7 @@ def render_candles(
             x_next = pos + len(lab) + 3
     rows.append(Text("".join(axis), style=MUTED))
     if ma and any(v is not None for v in avg):
-        rows.append(Text.assemble(("·· ", CYAN), (f"{ma} 根均线", MUTED)))
+        rows.append(Text.assemble(("• • ", MA_DOT), (f"{ma} 根均线", MUTED)))
     for r in rows:   # 宽度不够时裁掉，不要折行
         r.no_wrap = True
         r.overflow = "crop"

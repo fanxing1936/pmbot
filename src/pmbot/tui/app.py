@@ -269,7 +269,7 @@ class DashboardScreen(Screen):
         w = self.query_one("#curve", Static)
         width = chart_width(w)
         pts = acc.points or []
-        slots = max(10, (width - 16))
+        slots = max(10, (width - 16) // 2)
         cs, b = candles_for(pts, slots, self.bucket)
         app: PmbotApp = self.app  # type: ignore[assignment]
         mode = ACCOUNTS[self.acc_idx][0]
@@ -433,7 +433,7 @@ class EventScreen(Screen):
         w = self.query_one("#edge", Static)
         width = chart_width(w)
         pts = [(t, v * 100) for t, v in self.edge_pts[self.which]]
-        cs, b = candles_for(pts, max(10, (width - 16)), chain=False, min_bucket=300)
+        cs, b = candles_for(pts, max(10, (width - 16) // 2), chain=False, min_bucket=300)
         markers = bucket_marks(cs, b, self.opp_ts, ("▲", YELLOW))
         chart = render_candles(cs, width, 10, ref=0.0, ref_label="盈亏平衡", fmt=lambda v: f"{v:+.2f}¢",
                                colors=app.palette, markers=markers)
@@ -503,7 +503,7 @@ class EventScreen(Screen):
             w.update(Text(f"读取价格失败：{self.price_err}", style=RED))
             return
         width = chart_width(w, 70)
-        cs, b = candles_for(self.price_pts, max(10, (width - 16)), chain=False)
+        cs, b = candles_for(self.price_pts, max(10, (width - 16) // 2), chain=False)
         chart = render_candles(cs, width, 12, fmt=lambda v: f"{v * 100:.1f}¢", colors=app.palette)
         w.update(Group(*chart))
         box = self.query_one("#price-box")
