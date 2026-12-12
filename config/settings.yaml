@@ -1,0 +1,67 @@
+# pmbot 配置。模式：scan（只读）/ paper（模拟盘）/ live（实盘）
+# live 必须同时满足：这里写 live + 命令行加 --i-understand-live + .env 里有私钥
+mode: paper
+
+bankroll_usd: 1800          # 资金基准：风控百分比都以它为基数；模拟盘的初始资金
+
+scan:
+  interval_sec: 5          # 盘口刷新间隔（秒）
+  events_refresh_sec: 600  # 事件列表刷新间隔（秒）
+  books_chunk: 200         # 每次批量拉取盘口的 token 数
+  workers: 4               # 并发请求数
+  shadow_enabled: true     # scan 模式下同时跑"影子模拟盘"：按扫到的机会模拟买卖，单独记账
+  shadow_bankroll_usd: 1500  # 影子模拟盘的初始资金
+
+strategy_a:                # 互斥（negRisk）整套套利
+  enabled: [A1, A3]        # A1 买齐 YES；A3 铸造整套后卖出
+  exclude_augmented: true  # 排除含占位结果/Other 的增强型事件
+  min_profit_pct: 0.015    # 最低收益率（利润 / 投入）
+  min_profit_usd: 0.50     # 单次机会最低绝对利润
+  max_usd_per_opp: 90      # 单个机会最大投入（约为 1800 的 5%）
+  min_hours_to_end: 6      # 距结算太近不做
+  max_days_to_end: 180     # A1 持有期上限（A3 当场离场，不受此限）
+
+risk:
+  max_event_exposure_pct: 0.10   # 单个事件最大敞口
+  max_total_exposure_pct: 0.70   # 总投入上限
+  daily_loss_stop_pct: 0.03      # 当日已实现亏损达到即停止开新仓
+  rollback_window: 20            # 统计最近多少次执行
+  rollback_rate_stop: 0.20       # 回滚率超过即暂停策略 A
+  event_cooldown_sec: 60         # 同一事件两次执行的最小间隔
+  kill_switch_file: STOP         # 项目根目录下存在这个文件 → 立即停止开仓
+
+execution:
+  slippage_ticks: 0              # 限价在规划的最差价基础上再让几个 tick（0 = 不让）
+  rollback_max_loss_pct: 0.05    # 回滚卖出时，相对买入价最多接受的折价
+  a3_live_enabled: false         # A3 实盘需要链上 split + convert，默认关闭；先用小额手动验证
+
+exits:
+  check_interval_sec: 30         # 检查持仓的间隔
+  a1_capture_ratio: 0.80         # 提前卖出整套能拿到"持有到结算利润"的 80% 以上 → 止盈离场
+  residual_timeout_sec: 300      # 回滚残留仓位：超过这个时间仍卖不掉就按买一价清掉
+
+combos:
+  enabled: true
+  mode: quote_only               # quote_only：只询价记录；trade：满足条件时接受报价
+  budget_pct: 0.20               # 组合策略总资金上限
+  max_usd_per_combo: 10
+  max_quotes_per_min: 10         # 官方上限 15，留余量
+  legs: 3                        # 每个组合几条腿
+  leg_price_min: 0.55            # 只挑这个价格区间的腿
+  leg_price_max: 0.92
+  min_edge_usd: 0.02             # 公允价 − 报价 − 手续费 ≥ 2 美分
+  min_edge_pct: 0.05             #   并且 ≥ 公允价的 5%
+  take_profit_pct: 0.25          # 持仓组合的卖出报价比成本高 25% 就止盈
+  use_calibration: true          # 用历史+实时数据校准单腿价格（见 history）
+
+history:
+  weight: 0.3                    # 历史数据（GitHub 数据集 / 官方历史接口）每个样本的权重；实时积累的样本权重为 1
+  db_path: data/history.db
+
+storage:
+  db_path: data/scan.db
+
+alerts:
+  telegram: false                # 打开后需要在 .env 里填 TELEGRAM_BOT_TOKEN 和 TELEGRAM_CHAT_ID
+
+log_level: INFO

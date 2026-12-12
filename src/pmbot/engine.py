@@ -1,0 +1,225 @@
+"""主引擎：扫描 → 风控 → 执行 → 离场，三种模式共用。
+
+- scan ：只扫描记录，不下单
+- paper：按真实盘口模拟成交，独立的模拟账本
+- live ：真实下单（需要三重确认：配置 mode: live + 命令行 --i-understand-live + .env 私钥）
+"""
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from datetime import datetime, timezone
+
+from .alerts import Alerter
+from .config import Settings
+from .data.books import fetch_books
+from .data.gamma import fetch_active_events, negrisk_events
+from .execution.executor import Executor
+from .exits import ExitManager
+from .history.store import HistoryStore
+from .http import Http
+from .ledger import Ledger
+from .portfolio import Portfolio
+from .pricing.fees import FeeSchedule
+from .risk import RiskManager
+from .strategies.negrisk_arb import _legs, evaluate_event
+
+log = logging.getLogger("pmbot")
+EDGE_SNAPSHOT_SEC = 300
+
+
+def top_unit_edges(ev, books) -> tuple[float | None, float | None]:
+    """最优一档上每套的边际优势（含费）。正数 = 有利可图。"""
+    out = []
+    for side in ("buy", "sell"):
+        legs = _legs(ev, books, side)
+        if not legs:
+            out.append(None)
+            continue
+        prices = [lg.levels[0][0] for lg in legs]
+        fee = sum(lg.fees.per_share(p) for lg, p in zip(legs, prices))
+        out.append(1.0 - sum(prices) - fee if side == "buy" else sum(prices) - fee - 1.0)
+    return out[0], out[1]
+
+
+def make_trader(cfg: Settings):
+    if cfg.mode == "live":
+        from .execution.traders import LiveTrader
+        return LiveTrader()
+    from .execution.traders import PaperTrader
+    return PaperTrader()
+
+
+class Engine:
+    def __init__(self, cfg: Settings, *, live_confirmed: bool = False, once: bool = False,
+                 combos: bool | None = None, trader=None):
+        if cfg.mode == "live" and not live_confirmed:
+            raise RuntimeError("实盘模式需要命令行参数 --i-understand-live")
+        self.cfg = cfg
+        self.once = once
+        self.stop = threading.Event()
+        self.http = Http()
+        self.ledger = Ledger(cfg.db_path)
+        self.alert = Alerter(cfg.alerts.telegram)
+        # scan 模式下的"影子模拟盘"：按扫到的机会用模拟资金买卖，单独记在 shadow 账本里
+        self.shadow = cfg.mode == "scan" and cfg.scan.shadow_enabled
+        self.trading = cfg.mode in ("paper", "live") or self.shadow
+        self.trader = trader or (make_trader(cfg) if self.trading else None)
+        self.account = "shadow" if self.shadow else cfg.mode
+        self.bankroll = cfg.scan.shadow_bankroll_usd if self.shadow else cfg.bankroll_usd
+        self.pf = Portfolio(cfg.db_path, self.account if self.trading else "paper", self.bankroll)
+        self.risk = RiskManager(cfg, self.pf)
+        self.events: list = []
+        self.fee_by_token: dict[str, FeeSchedule] = {}
+        self.refreshed = threading.Event()
+        self.run_combos = cfg.combos.enabled if combos is None else combos
+
+    # ---------------------------------------------------------------- 线程
+    def _refresher(self) -> None:
+        h = Http()
+        while not self.stop.is_set():
+            try:
+                raw = fetch_active_events(h)
+                evs = negrisk_events(raw)
+                self.events = evs
+                self.fee_by_token = {o.yes_token: o.fees for e in evs for o in e.outcomes}
+                log.info("事件刷新：活跃 %d，negRisk %d（增强型 %d，不可交易 %d）", len(raw), len(evs),
+                         sum(e.augmented for e in evs), sum(bool(e.skip_reason) for e in evs))
+                self.refreshed.set()
+            except RuntimeError as e:
+                log.error("事件列表拉取失败：%s", e)
+            self.stop.wait(self.cfg.scan.events_refresh_sec)
+
+    def _exits_loop(self) -> None:
+        pf = Portfolio(self.cfg.db_path, self.pf.mode, self.bankroll)   # 每个线程独立的数据库连接
+        em = ExitManager(self.cfg, self.trader, pf,
+                         fee_lookup=lambda t: self.fee_by_token.get(t, FeeSchedule(rate=0.05)))
+        while not self.stop.is_set():
+            for m in em.run_once():
+                self.alert(m)
+            self.stop.wait(self.cfg.exits.check_interval_sec)
+
+    def _combos_loop(self) -> None:
+        from .strategies.combos import ComboEngine, resolve_live_observations
+
+        pf = Portfolio(self.cfg.db_path, self.pf.mode, self.bankroll)
+        store = HistoryStore(self.cfg.history_db_path)
+        secure = getattr(self.trader, "client", None)
+        if secure is None and self.cfg.mode in ("paper", "scan"):
+            secure = _paper_quote_client()
+        ce = ComboEngine(self.cfg, pf, RiskManager(self.cfg, pf), store, secure_client=secure, alert=self.alert)
+        last_mkts = last_resolve = 0.0
+        while not self.stop.is_set():
+            try:
+                now = time.time()
+                if now - last_mkts > 600:
+                    log.info("组合可选腿：%d 个", ce.refresh_markets())
+                    last_mkts = now
+                if now - last_resolve > 3600:
+                    n = resolve_live_observations(store)
+                    if n:
+                        log.info("实时校准样本回填结果：%d 个市场", n)
+                    last_resolve = now
+                m = ce.step()
+                if m:
+                    self.alert(m)
+                for m in ce.manage_positions():
+                    self.alert(m)
+            except Exception as e:  # noqa: BLE001 组合模块出错不影响主策略
+                log.warning("组合模块出错：%s", e)
+            self.stop.wait(60 / max(1, self.cfg.combos.max_quotes_per_min))
+
+    # ---------------------------------------------------------------- 主循环
+    def run(self) -> None:
+        log.info("启动：模式 %s，资金基准 $%.0f，数据库 %s", self.cfg.mode, self.bankroll, self.cfg.db_path)
+        if self.shadow:
+            log.info("影子模拟盘已开启：用 $%.0f 模拟资金按扫到的机会买卖（账本 shadow，不影响 paper/live）",
+                     self.bankroll)
+        threading.Thread(target=self._refresher, daemon=True, name="events").start()
+        log.info("首次拉取事件列表中（约 1–2 分钟）……")
+        while not self.refreshed.wait(1):
+            if self.stop.is_set():
+                return
+        if self.trading and not self.once:
+            threading.Thread(target=self._exits_loop, daemon=True, name="exits").start()
+            if self.run_combos:
+                threading.Thread(target=self._combos_loop, daemon=True, name="combos").start()
+        executor = Executor(self.cfg, self.trader, self.pf) if self.trading else None
+        last_edges = 0.0
+        try:
+            while not self.stop.is_set():
+                last_edges = self._tick(executor, last_edges)
+                if self.once:
+                    break
+                self.stop.wait(self.cfg.scan.interval_sec)
+        finally:
+            self.stop.set()
+            if self.cfg.mode == "live" and hasattr(self.trader, "cancel_all"):
+                try:
+                    self.trader.cancel_all()
+                except Exception as e:  # noqa: BLE001
+                    log.warning("退出时撤单失败：%s", e)
+            self.ledger.close()
+            log.info("已停止")
+
+    def _tick(self, executor, last_edges: float) -> float:
+        t0 = time.time()
+        sa = self.cfg.strategy_a
+        events = self.events
+        eligible = [e for e in events if not e.skip_reason and not (sa.exclude_augmented and e.augmented)]
+        by_id = {e.event_id: e for e in eligible}
+        books = fetch_books(self.http, [o.yes_token for e in eligible for o in e.outcomes],
+                            chunk=self.cfg.scan.books_chunk, workers=self.cfg.scan.workers)
+        now_dt = datetime.now(timezone.utc)
+        opps = [o for e in eligible for o in evaluate_event(e, books, sa, now_dt) if o.strategy in sa.enabled]
+        ts = time.time()
+        scan_id = self.ledger.record_scan(
+            ts=ts, duration_ms=(ts - t0) * 1000, n_negrisk=len(events), n_eligible=len(eligible),
+            n_augmented=sum(e.augmented for e in events), n_skipped=sum(bool(e.skip_reason) for e in events),
+            n_books=len(books), n_opps=len(opps))
+        self.ledger.record_opps(scan_id, ts, opps)
+        self.ledger.update_episodes(ts, opps)
+        if ts - last_edges >= EDGE_SNAPSHOT_SEC:
+            self.ledger.record_edges(ts, [(e.event_id, e.slug, len(e.outcomes), *top_unit_edges(e, books))
+                                          for e in eligible])
+            last_edges = ts
+        self.ledger.commit()
+
+        for o in sorted(opps, key=lambda x: -x.profit):
+            log.info("[%s] %s | %d 条腿 | %.1f 股 | 投入 $%.2f → 利润 $%.2f (%.2f%%)%s", o.strategy, o.title[:50],
+                     o.n_legs, o.shares, o.capital, o.profit, o.profit_pct * 100,
+                     f" | 年化 {o.annualized * 100:.0f}%" if o.annualized else "")
+            if not executor:
+                continue
+            d = self.risk.check(strategy=o.strategy, event_id=o.event_id, capital=o.capital)
+            if not d.ok:
+                log.info("   风控拦截：%s", d.reason)
+                continue
+            ev = by_id[o.event_id]
+            res = executor.execute_a1(ev, o, d.max_capital) if o.strategy == "A1" \
+                else executor.execute_a3(ev, o, d.max_capital)
+            if res.ok or res.position_id:
+                self.alert(f"[{self.account}] {res.message}")
+            else:
+                log.info("   未执行：%s", res.message)
+        log.info("第 %d 轮：可评估事件 %d，盘口 %d，机会 %d，用时 %.1fs", scan_id, len(eligible), len(books),
+                 len(opps), ts - t0)
+        return last_edges
+
+
+def _paper_quote_client():
+    """模拟盘也可以用真实询价（只询价，成交是模拟的），前提是 .env 里有 Builder API Key + 私钥。"""
+    import os
+
+    from .config import load_env as load_dotenv
+
+    load_dotenv()
+    if not (os.environ.get("PM_BUILDER_API_KEY") and os.environ.get("PM_PRIVATE_KEY")):
+        return None
+    try:
+        from .execution.traders import LiveTrader
+        return LiveTrader().client
+    except Exception as e:  # noqa: BLE001
+        log.warning("创建询价客户端失败：%s", e)
+        return None
