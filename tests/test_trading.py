@@ -243,3 +243,22 @@ def test_repeated_logs_are_throttled(caplog, tmp_path):
         eng._say(("A1", "e1", "why"), "别的原因", "   未执行：%s", "别的原因")
     msgs = [r.getMessage() for r in caplog.records]
     assert msgs.count("   未执行：缩量") == 1 and "   未执行：别的原因" in msgs
+
+
+def test_paper_mode_runs_shadow_alongside(tmp_path):
+    from pmbot.engine import Engine
+    from pmbot.execution.traders import PaperTrader
+    cfg = Settings(mode="paper", db_path=tmp_path / "t.db", history_db_path=tmp_path / "h.db")
+    eng = Engine(cfg, trader=FakeTrader({}), combos=False)
+    names = [a.name for a in eng.accounts]
+    assert names == ["paper", "shadow"]
+    shadow = eng.accounts[1]
+    assert isinstance(shadow.trader, PaperTrader) and shadow.trader is not eng.trader
+    assert shadow.pf.bankroll == 1500 and eng.accounts[0].pf.bankroll == 1800
+
+
+def test_scan_mode_has_only_shadow(tmp_path):
+    from pmbot.engine import Engine
+    cfg = Settings(mode="scan", db_path=tmp_path / "t.db", history_db_path=tmp_path / "h.db")
+    eng = Engine(cfg, trader=FakeTrader({}), combos=False)
+    assert [a.name for a in eng.accounts] == ["shadow"]

@@ -55,6 +55,7 @@ pmbot history stats              # 查看数据来源和价格校准表
 pmbot                            # 全屏界面：总览（权益 K 线）、机会雷达、事件 K 线、运行控制、报表、工具
 pmbot menu --classic             # 旧版问答式菜单（终端不支持全屏界面时用）
 pmbot start [--mode scan|paper]  # 后台启动引擎（关掉终端也继续运行，同一时间只允许一个）
+                                 # scan：扫描 + 影子盘；paper：扫描 + 模拟盘 + 影子盘（一次扫描，两个账本各自模拟）
 pmbot kill on | off              # 打开 / 关闭紧急停止（只停止开新仓）
 pmbot stop                       # 让后台运行的程序正常退出（退出前自动备份）
 pmbot backup init                # 创建私有 GitHub 仓库，开启自动备份

@@ -67,7 +67,7 @@ def hm(ts: float | None) -> str:
 def engine_line() -> Text:
     info = procs.running()
     if info:
-        mode = {"scan": "扫描 + 影子模拟盘", "paper": "模拟盘", "live": "实盘"}.get(info.get("mode"), info.get("mode"))
+        mode = {"scan": "扫描 + 影子模拟盘", "paper": "模拟盘 + 影子模拟盘", "live": "实盘 + 影子模拟盘"}.get(info.get("mode"), info.get("mode"))
         return Text.assemble(("● ", GREEN), ("引擎运行中  ", f"bold {GREEN}"),
                              (f"{mode} · PID {info['pid']} · 已运行 {ago(info.get('started')).replace('前', '')}",
                               TEXT))
@@ -520,7 +520,7 @@ class RunScreen(Screen):
             yield Static("", id="run-status")
             yield OptionList(
                 Option(Text.assemble(("启动：扫描 + 影子模拟盘", "bold"), ("   推荐，先积累数据", MUTED)), id="scan"),
-                Option(Text.assemble(("启动：模拟盘", "bold"), ("   用 paper 账本模拟下单", MUTED)), id="paper"),
+                Option(Text.assemble(("启动：模拟盘 + 影子模拟盘", "bold"), ("   一次扫描，两个账本同时模拟", MUTED)), id="paper"),
                 Option(Text.assemble(("停止", "bold"), ("   当前这一轮结束后退出，退出前自动备份", MUTED)), id="stop"),
                 id="run-menu",
             )

@@ -51,7 +51,7 @@ def scan_report(cfg: Settings, con: Console, hours: float = 24) -> None:
                       f"最大 {v[-1]:+.4f}；>0 占 {sum(x > 0 for x in v) / len(v):.1%}")
 
 
-ACCOUNT_NAMES = {"shadow": "影子模拟盘（扫描阶段）", "paper": "模拟盘", "live": "实盘"}
+ACCOUNT_NAMES = {"shadow": "影子模拟盘", "paper": "模拟盘", "live": "实盘"}
 SPARK = "▁▂▃▄▅▆▇█"
 
 

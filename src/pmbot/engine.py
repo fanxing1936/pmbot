@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from .alerts import Alerter
@@ -54,6 +55,17 @@ def make_trader(cfg: Settings):
     return PaperTrader()
 
 
+@dataclass
+class Account:
+    """一个账户 = 一套独立的下单器 + 账本 + 风控。一个引擎可以同时带几个账户，共用同一次扫描。"""
+    name: str            # shadow / paper / live
+    bankroll: float
+    trader: object
+    pf: Portfolio
+    risk: RiskManager
+    executor: object = None
+
+
 class Engine:
     def __init__(self, cfg: Settings, *, live_confirmed: bool = False, once: bool = False,
                  combos: bool | None = None, trader=None):
@@ -74,6 +86,15 @@ class Engine:
         self.bankroll = cfg.scan.shadow_bankroll_usd if self.shadow else cfg.bankroll_usd
         self.pf = Portfolio(cfg.db_path, self.account if self.trading else "paper", self.bankroll)
         self.risk = RiskManager(cfg, self.pf)
+        self.accounts: list[Account] = []
+        if self.trading:
+            self.accounts.append(Account(self.account, self.bankroll, self.trader, self.pf, self.risk))
+        # 模拟盘 / 实盘运行时，影子盘也跟着跑（共用扫描，单独记账，只模拟成交，永远不会真实下单）
+        if cfg.mode in ("paper", "live") and cfg.scan.shadow_enabled:
+            from .execution.traders import PaperTrader
+            spf = Portfolio(cfg.db_path, "shadow", cfg.scan.shadow_bankroll_usd)
+            self.accounts.append(Account("shadow", cfg.scan.shadow_bankroll_usd, PaperTrader(), spf,
+                                         RiskManager(cfg, spf)))
         self.events: list = []
         self.fee_by_token: dict[str, FeeSchedule] = {}
         self.refreshed = threading.Event()
@@ -95,9 +116,10 @@ class Engine:
                 log.error("事件列表拉取失败：%s", e)
             self.stop.wait(self.cfg.scan.events_refresh_sec)
 
-    def _exits_loop(self) -> None:
-        pf = Portfolio(self.cfg.db_path, self.pf.mode, self.bankroll)   # 每个线程独立的数据库连接
-        em = ExitManager(self.cfg, self.trader, pf,
+    def _exits_loop(self, acct: "Account | None" = None) -> None:
+        acct = acct or self.accounts[0]
+        pf = Portfolio(self.cfg.db_path, acct.name, acct.bankroll)   # 每个线程独立的数据库连接
+        em = ExitManager(self.cfg, acct.trader, pf,
                          fee_lookup=lambda t: self.fee_by_token.get(t, FeeSchedule(rate=0.05)))
         while not self.stop.is_set():
             for m in em.run_once():
@@ -150,6 +172,28 @@ class Engine:
         except Exception as e:  # noqa: BLE001 备份失败不影响交易
             log.warning("备份失败：%s", e)
 
+    def _execute_for(self, acct: Account, o, ev, books, sa, now_dt) -> None:
+        tag = acct.name
+        d = acct.risk.check(strategy=o.strategy, event_id=o.event_id, capital=o.capital)
+        if not d.ok:
+            self._say((tag, o.strategy, o.event_id, "why"), d.reason, "   [%s] 风控拦截：%s", tag, d.reason)
+            return
+        consumed = getattr(acct.trader, "consumed", None)
+        if consumed is not None:
+            # 模拟盘：扣掉本账户之前已经“吃掉”的挂单后重新评估，避免同一档挂单被重复买到
+            again = [x for x in evaluate_event(ev, consumed.apply_all(books), sa, now_dt)
+                     if x.strategy == o.strategy]
+            if not again:
+                self._say((tag, o.strategy, o.event_id, "why"), "consumed",
+                          "   [%s] 这几档挂单已被本账户吃掉（%d 分钟内不重复计入）", tag, consumed.ttl // 60)
+                return
+            o = again[0]
+        res = acct.executor.execute_a1(ev, o, d.max_capital) if o.strategy == "A1"             else acct.executor.execute_a3(ev, o, d.max_capital)
+        if res.ok or res.position_id:
+            self.alert(f"[{tag}] {res.message}")
+        else:
+            self._say((tag, o.strategy, o.event_id, "why"), res.message, "   [%s] 未执行：%s", tag, res.message)
+
     def _say(self, key, sig: str, msg: str, *args) -> None:
         """同一个机会每轮都会被扫到；内容不变时 QUIET_SEC 秒内只记一次日志，避免刷屏。"""
         now = time.time()
@@ -177,9 +221,10 @@ class Engine:
 
     def _run(self) -> None:
         log.info("启动：模式 %s，资金基准 $%.0f，数据库 %s", self.cfg.mode, self.bankroll, self.cfg.db_path)
-        if self.shadow:
-            log.info("影子模拟盘已开启：用 $%.0f 模拟资金按扫到的机会买卖（账本 shadow，不影响 paper/live）",
-                     self.bankroll)
+        for a in self.accounts:
+            if a.name == "shadow":
+                log.info("影子模拟盘已开启：用 $%.0f 模拟资金按扫到的机会买卖（账本 shadow，不影响 paper/live）",
+                         a.bankroll)
         if self.cfg.backup.enabled and not self.cfg.backup.repo:
             log.warning("还没有设置数据备份仓库，数据只保存在本机。运行 pmbot backup init 开启自动备份")
         self._install_signals()
@@ -193,10 +238,14 @@ class Engine:
                 if self.stop.is_set():
                     return
             if self.trading and not self.once:
-                threading.Thread(target=self._exits_loop, daemon=True, name="exits").start()
+                for a in self.accounts:
+                    threading.Thread(target=self._exits_loop, args=(a,), daemon=True,
+                                     name=f"exits-{a.name}").start()
                 if self.run_combos:
                     threading.Thread(target=self._combos_loop, daemon=True, name="combos").start()
-            executor = Executor(self.cfg, self.trader, self.pf) if self.trading else None
+            for a in self.accounts:
+                a.executor = Executor(self.cfg, a.trader, a.pf)
+            executor = self.accounts[0].executor if self.accounts else None
             last_edges = 0.0
             while not self.stop.is_set():
                 if self.cfg.stop_request.exists():
@@ -253,28 +302,8 @@ class Engine:
                       f" | 年化 {o.annualized * 100:.0f}%" if o.annualized else "")
             if not executor:
                 continue
-            d = self.risk.check(strategy=o.strategy, event_id=o.event_id, capital=o.capital)
-            if not d.ok:
-                self._say((o.strategy, o.event_id, "why"), d.reason, "   风控拦截：%s", d.reason)
-                continue
-            ev = by_id[o.event_id]
-            consumed = getattr(self.trader, "consumed", None)
-            if consumed is not None:
-                # 模拟盘：扣掉本账户之前已经“吃掉”的挂单后重新评估，避免同一档挂单被重复买到
-                again = [x for x in evaluate_event(ev, consumed.apply_all(books), sa, now_dt)
-                         if x.strategy == o.strategy]
-                if not again:
-                    self._say((o.strategy, o.event_id, "why"), "consumed",
-                              "   模拟盘：这几档挂单已被本账户吃掉（%d 分钟内不重复计入）",
-                             consumed.ttl // 60)
-                    continue
-                o = again[0]
-            res = executor.execute_a1(ev, o, d.max_capital) if o.strategy == "A1" \
-                else executor.execute_a3(ev, o, d.max_capital)
-            if res.ok or res.position_id:
-                self.alert(f"[{self.account}] {res.message}")
-            else:
-                self._say((o.strategy, o.event_id, "why"), res.message, "   未执行：%s", res.message)
+            for acct in self.accounts:
+                self._execute_for(acct, o, by_id[o.event_id], books, sa, now_dt)
         log.info("第 %d 轮：可评估事件 %d，盘口 %d，机会 %d，用时 %.1fs", scan_id, len(eligible), len(books),
                  len(opps), ts - t0)
         return last_edges
