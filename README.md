@@ -105,6 +105,7 @@ pmbot latency                    # 测到 Polymarket 的延迟（选 VPS 用）
 - 每台机器单独一个目录，本机和 VPS 的备份互不覆盖
 - 程序会拒绝使用公开仓库做备份，因为交易记录不应该公开
 - 上 VPS 后，先 `gh auth login`，再 `pmbot backup restore --host <本机目录名>`，就能接着本机的数据继续积累
+- 完整的 VPS 选型和部署步骤（含与 ai-hedge-fund 同机运行）见 [docs/VPS.md](docs/VPS.md)
 
 如果直接结束进程或者断电，最多丢失最近一次定时备份之后的数据。
 
