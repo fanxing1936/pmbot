@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from .alerts import Alerter
 from .config import Settings
 from .data.books import fetch_books
-from .data.gamma import fetch_active_events, negrisk_events
+from .data.gamma import load_negrisk_events
 from .execution.executor import Executor
 from .exits import ExitManager
 from .history.store import HistoryStore
@@ -31,6 +31,19 @@ EDGE_SNAPSHOT_SEC = 300
 
 
 QUIET_SEC = 300
+
+
+def release_memory() -> None:
+    """回收垃圾，并在 Linux 上把空闲内存还给系统（长期运行的 VPS 上很重要）。"""
+    import gc
+    gc.collect()
+    try:
+        import ctypes
+        import sys
+        if sys.platform.startswith("linux"):
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def top_unit_edges(ev, books) -> tuple[float | None, float | None]:
@@ -105,13 +118,13 @@ class Engine:
         h = Http()
         while not self.stop.is_set():
             try:
-                raw = fetch_active_events(h)
-                evs = negrisk_events(raw)
+                evs, total = load_negrisk_events(h)
                 self.events = evs
                 self.fee_by_token = {o.yes_token: o.fees for e in evs for o in e.outcomes}
-                log.info("事件刷新：活跃 %d，negRisk %d（增强型 %d，不可交易 %d）", len(raw), len(evs),
+                log.info("事件刷新：活跃 %d，negRisk %d（增强型 %d，不可交易 %d）", total, len(evs),
                          sum(e.augmented for e in evs), sum(bool(e.skip_reason) for e in evs))
                 self.refreshed.set()
+                release_memory()
             except RuntimeError as e:
                 log.error("事件列表拉取失败：%s", e)
             self.stop.wait(self.cfg.scan.events_refresh_sec)

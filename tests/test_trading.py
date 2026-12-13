@@ -262,3 +262,25 @@ def test_scan_mode_has_only_shadow(tmp_path):
     cfg = Settings(mode="scan", db_path=tmp_path / "t.db", history_db_path=tmp_path / "h.db")
     eng = Engine(cfg, trader=FakeTrader({}), combos=False)
     assert [a.name for a in eng.accounts] == ["shadow"]
+
+
+def test_load_negrisk_events_streams_pages_and_keeps_only_negrisk():
+    from pmbot.data import gamma
+
+    pages = [
+        {"events": [{"id": "1", "negRisk": True, "markets": []}, {"id": "2", "markets": []}], "next_cursor": "c1"},
+        {"events": [{"id": "3", "enableNegRisk": True, "markets": []}], "next_cursor": None},
+    ]
+
+    class FakeHttp:
+        def __init__(self):
+            self.calls = 0
+
+        def get(self, url, params=None):
+            self.calls += 1
+            return pages[self.calls - 1]
+
+    h = FakeHttp()
+    evs, total = gamma.load_negrisk_events(h)
+    assert total == 3 and h.calls == 2
+    assert [e.event_id for e in evs] == ["1", "3"]

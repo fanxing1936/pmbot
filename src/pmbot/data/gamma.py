@@ -70,9 +70,8 @@ def _qindex(qid: str | None) -> int | None:
         return None
 
 
-def fetch_active_events(http: Http, page_size: int = 100, max_pages: int = 400) -> list[dict]:
-    """用 keyset 分页拉取全部 active 且未关闭的事件。"""
-    out: list[dict] = []
+def iter_active_event_pages(http: Http, page_size: int = 100, max_pages: int = 400):
+    """用 keyset 分页逐页拉取 active 且未关闭的事件（一次只在内存里放一页）。"""
     cursor = None
     for _ in range(max_pages):
         params = {"active": "true", "closed": "false", "limit": page_size}
@@ -80,11 +79,28 @@ def fetch_active_events(http: Http, page_size: int = 100, max_pages: int = 400) 
             params["after_cursor"] = cursor  # 响应里叫 next_cursor，请求参数叫 after_cursor（已实测）
         d = http.get(f"{GAMMA}/events/keyset", params=params)
         evs = d.get("events") or []
-        out.extend(evs)
+        yield evs
         cursor = d.get("next_cursor")
         if not cursor or not evs:
             break
-    return out
+
+
+def fetch_active_events(http: Http, page_size: int = 100, max_pages: int = 400) -> list[dict]:
+    """拉取全部 active 事件（会把所有原始数据放进内存，常驻程序请用 load_negrisk_events）。"""
+    return [e for page in iter_active_event_pages(http, page_size, max_pages) for e in page]
+
+
+def load_negrisk_events(http: Http) -> tuple[list["NegRiskEvent"], int]:
+    """逐页拉取，只保留 negRisk 事件，原始数据用完即丢。返回 (negRisk 事件, 活跃事件总数)。
+
+    全部活跃事件约 1.5 万个、每个带完整市场数据，一次性放进内存会占 1–2GB；逐页处理只需几十 MB。
+    """
+    out: list[NegRiskEvent] = []
+    total = 0
+    for page in iter_active_event_pages(http):
+        total += len(page)
+        out.extend(build_negrisk_event(e) for e in page if e.get("negRisk") or e.get("enableNegRisk"))
+    return out, total
 
 
 def build_negrisk_event(e: dict) -> NegRiskEvent:
