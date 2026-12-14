@@ -1,6 +1,12 @@
-# pmbot 配置。模式：scan（只读）/ paper（模拟盘）/ live（实盘）
+# pmbot 配置。mode 只决定是否实盘：paper = 不下真单；live = 实盘
 # live 必须同时满足：这里写 live + 命令行加 --i-understand-live + .env 里有私钥
 mode: paper
+
+# 三个独立开关：运行中改了下一轮就生效，不用重启（也可以用 pmbot switch 或界面「运行控制」切换）
+run:
+  scan: true      # 扫描并记录盘口 / 机会 / 边际快照（雷达和 K 线的数据来源），建议一直开
+  paper: true     # 模拟盘（资金 = bankroll_usd）
+  shadow: true    # 影子模拟盘（资金 = scan.shadow_bankroll_usd）
 
 bankroll_usd: 1800          # 资金基准：风控百分比都以它为基数；模拟盘的初始资金
 
@@ -9,7 +15,6 @@ scan:
   events_refresh_sec: 600  # 事件列表刷新间隔（秒）
   books_chunk: 200         # 每次批量拉取盘口的 token 数
   workers: 4               # 并发请求数
-  shadow_enabled: true           # 影子模拟盘：scan / paper / live 模式下都跟着跑，单独记账，只模拟成交
   shadow_bankroll_usd: 1500  # 影子模拟盘的初始资金
 
 strategy_a:                # 互斥（negRisk）整套套利

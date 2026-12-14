@@ -43,8 +43,7 @@ pmbot
 直接运行 `pmbot` 进入可视化菜单，用方向键选择。所有功能也都可以用子命令调用，适合在 VPS 上用：
 
 ```bash
-pmbot run --mode scan            # 扫描 + 影子模拟盘（1500 USD 模拟买卖，单独记账）
-pmbot run --mode paper           # 模拟盘
+pmbot run                        # 前台运行：按三个开关（扫描 / 模拟盘 / 影子盘）跑
 pmbot run --mode live --i-understand-live   # 实盘（还需要 settings.yaml 里 mode: live，以及 .env 私钥）
 pmbot status                     # 各账户的权益、资金曲线、持仓
 pmbot report --hours 24          # 扫描统计：机会数量、持续时间、离盈利还差多少
@@ -54,8 +53,10 @@ pmbot history github-import      # 导入已下载的数据集
 pmbot history stats              # 查看数据来源和价格校准表
 pmbot                            # 全屏界面：总览（权益 K 线）、机会雷达、事件 K 线、运行控制、报表、工具
 pmbot menu --classic             # 旧版问答式菜单（终端不支持全屏界面时用）
-pmbot start [--mode scan|paper]  # 后台启动引擎（关掉终端也继续运行，同一时间只允许一个）
-                                 # scan：扫描 + 影子盘；paper：扫描 + 模拟盘 + 影子盘（一次扫描，两个账本各自模拟）
+pmbot start                      # 后台启动引擎（关掉终端也继续运行，同一时间只允许一个）
+pmbot switch                     # 查看三个开关：扫描、模拟盘、影子盘（默认都开）
+pmbot switch paper off           # 关掉模拟盘；运行中下一轮就生效，不用重启，扫描不受影响
+                                 # 关掉账户只是不再开新仓，已有持仓照常止盈 / 结算
 pmbot kill on | off              # 打开 / 关闭紧急停止（只停止开新仓）
 pmbot stop                       # 让后台运行的程序正常退出（退出前自动备份）
 pmbot backup init                # 创建私有 GitHub 仓库，开启自动备份
@@ -111,8 +112,8 @@ pmbot latency                    # 测到 Polymarket 的延迟（选 VPS 用）
 
 ## 建议的使用顺序
 
-1. `pmbot run --mode scan` 跑 1–2 周。用 `pmbot status` 看影子模拟盘的盈亏曲线，用 `pmbot report` 看机会出现的频率和每次持续多久。
-2. `pmbot run --mode paper` 再跑 1–2 周。
+1. `pmbot start` 跑 1–2 周（扫描一直开着）。用 `pmbot status` 看影子模拟盘的盈亏曲线，用 `pmbot report` 看机会出现的频率和每次持续多久。
+2. 模拟盘再跑 1–2 周（`pmbot switch paper on`，默认已开）。
 3. 小额实盘：先把 `bankroll_usd` 调小，单独用一个钱包，只放这部分资金。
 
 ## 部署到 VPS（Ubuntu）
@@ -133,7 +134,7 @@ After=network-online.target
 
 [Service]
 User=你的用户名
-ExecStart=/usr/bin/env pmbot run --mode scan
+ExecStart=/usr/bin/env pmbot run
 Restart=on-failure
 RestartSec=30
 

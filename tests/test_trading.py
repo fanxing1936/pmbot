@@ -208,14 +208,6 @@ def test_calibrator_weights(tmp_path):
     assert Calibrator(s, 0.3).prob(0.2) == pytest.approx(0.2)
 
 
-def test_shadow_account_in_scan_mode(tmp_path):
-    from pmbot.engine import Engine
-    cfg = Settings(mode="scan", db_path=tmp_path / "t.db", history_db_path=tmp_path / "h.db")
-    eng = Engine(cfg, trader=FakeTrader({}), combos=False)
-    assert eng.trading and eng.pf.mode == "shadow" and eng.pf.bankroll == 1500
-    assert eng.pf.cash() == pytest.approx(1500)
-
-
 def test_equity_curve_and_sparkline(setup):
     from pmbot.reporting import equity_stats, sparkline
     cfg, pf = setup
@@ -245,25 +237,6 @@ def test_repeated_logs_are_throttled(caplog, tmp_path):
     assert msgs.count("   未执行：缩量") == 1 and "   未执行：别的原因" in msgs
 
 
-def test_paper_mode_runs_shadow_alongside(tmp_path):
-    from pmbot.engine import Engine
-    from pmbot.execution.traders import PaperTrader
-    cfg = Settings(mode="paper", db_path=tmp_path / "t.db", history_db_path=tmp_path / "h.db")
-    eng = Engine(cfg, trader=FakeTrader({}), combos=False)
-    names = [a.name for a in eng.accounts]
-    assert names == ["paper", "shadow"]
-    shadow = eng.accounts[1]
-    assert isinstance(shadow.trader, PaperTrader) and shadow.trader is not eng.trader
-    assert shadow.pf.bankroll == 1500 and eng.accounts[0].pf.bankroll == 1800
-
-
-def test_scan_mode_has_only_shadow(tmp_path):
-    from pmbot.engine import Engine
-    cfg = Settings(mode="scan", db_path=tmp_path / "t.db", history_db_path=tmp_path / "h.db")
-    eng = Engine(cfg, trader=FakeTrader({}), combos=False)
-    assert [a.name for a in eng.accounts] == ["shadow"]
-
-
 def test_load_negrisk_events_streams_pages_and_keeps_only_negrisk():
     from pmbot.data import gamma
 
@@ -284,3 +257,63 @@ def test_load_negrisk_events_streams_pages_and_keeps_only_negrisk():
     evs, total = gamma.load_negrisk_events(h)
     assert total == 3 and h.calls == 2
     assert [e.event_id for e in evs] == ["1", "3"]
+
+
+
+def _engine(tmp_path, run=None, config_path=None):
+    from pmbot.config import RunCfg
+    from pmbot.engine import Engine
+    cfg = Settings(mode="paper", db_path=tmp_path / "t.db", history_db_path=tmp_path / "h.db",
+                   run=run or RunCfg(), config_path=config_path)
+    return Engine(cfg, trader=FakeTrader({}), combos=False)
+
+
+def test_default_switches_scan_paper_and_shadow_together(tmp_path):
+    from pmbot.execution.traders import PaperTrader
+    eng = _engine(tmp_path)
+    assert eng.flags.scan
+    assert [a.name for a in eng.active_accounts] == ["paper", "shadow"]
+    shadow = eng.accounts[1]
+    assert isinstance(shadow.trader, PaperTrader) and shadow.trader is not eng.trader
+    assert shadow.pf.bankroll == 1500 and eng.accounts[0].pf.bankroll == 1800
+    assert eng.describe() == "扫描 + 模拟盘 + 影子盘"
+
+
+def test_switching_paper_off_keeps_account_for_exits(tmp_path):
+    from pmbot.config import RunCfg
+    eng = _engine(tmp_path, RunCfg(paper=False))
+    assert [a.name for a in eng.accounts] == ["paper", "shadow"]      # 账户还在（已有持仓照常管理）
+    assert [a.name for a in eng.active_accounts] == ["shadow"]        # 只是不再开新仓
+
+
+def test_switches_reload_while_running(tmp_path):
+    import os
+    cfgfile = tmp_path / "settings.yaml"
+    cfgfile.write_text("run:\n  scan: true\n  paper: true\n  shadow: true\n", encoding="utf-8")
+    eng = _engine(tmp_path, config_path=cfgfile)
+    cfgfile.write_text("run:\n  scan: false\n  paper: false\n  shadow: true\n", encoding="utf-8")
+    os.utime(cfgfile, (eng._flags_mtime + 5, eng._flags_mtime + 5))
+    eng._reload_flags()
+    assert not eng.flags.scan and [a.name for a in eng.active_accounts] == ["shadow"]
+
+
+def test_scan_switch_controls_recording(tmp_path, monkeypatch):
+    import pmbot.engine as E
+    from pmbot.config import RunCfg
+    monkeypatch.setattr(E, "fetch_books", lambda *a, **k: {})
+    n = lambda eng: eng.ledger.db.execute("SELECT COUNT(*) FROM scans").fetchone()[0]
+    on = _engine(tmp_path / "a", RunCfg(scan=True)) if (tmp_path / "a").mkdir() is None else None
+    on._tick(None, 0.0)
+    assert n(on) == 1
+    off = _engine(tmp_path / "b", RunCfg(scan=False)) if (tmp_path / "b").mkdir() is None else None
+    off._tick(None, 0.0)
+    assert n(off) == 0
+
+
+def test_parse_run_keeps_old_configs_working():
+    from pmbot.config import parse_run
+    assert parse_run({"mode": "scan"}).paper is False
+    assert parse_run({"mode": "paper"}).paper is True
+    assert parse_run({"scan": {"shadow_enabled": False}}).shadow is False
+    assert parse_run({}).scan is True
+    assert parse_run({"mode": "scan", "run": {"paper": True}}).paper is True

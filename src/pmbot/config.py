@@ -101,6 +101,34 @@ class ScanCfg:
 
 
 @dataclass(frozen=True)
+class RunCfg:
+    """三个独立开关，运行中改了下一轮就生效（不用重启，不打断扫描）。"""
+    scan: bool = True     # 扫描并记录盘口 / 机会 / 边际快照（雷达、K 线的数据来源），默认一直开
+    paper: bool = True    # 模拟盘（$bankroll_usd）
+    shadow: bool = True   # 影子模拟盘（$scan.shadow_bankroll_usd）
+
+
+RUN_SWITCHES = {"scan": "扫描", "paper": "模拟盘", "shadow": "影子盘"}
+
+
+def parse_run(raw: dict) -> RunCfg:
+    """从配置里读三个开关。没有 run 节的旧配置：模拟盘跟着 mode 走，影子盘跟着 scan.shadow_enabled 走。"""
+    r = raw.get("run") or {}
+    return RunCfg(scan=bool(r.get("scan", True)),
+                  paper=bool(r.get("paper", raw.get("mode", "paper") in ("paper", "live"))),
+                  shadow=bool(r.get("shadow", (raw.get("scan") or {}).get("shadow_enabled", True))))
+
+
+def read_run_flags(path: Path | None = None) -> RunCfg:
+    """直接从配置文件读当前开关（运行中的引擎每轮调用，界面也用它显示状态）。"""
+    p = path or ROOT / "config" / "settings.yaml"
+    try:
+        return parse_run(yaml.safe_load(p.read_text(encoding="utf-8")) or {})
+    except (OSError, yaml.YAMLError):
+        return RunCfg()
+
+
+@dataclass(frozen=True)
 class StrategyACfg:
     enabled: tuple = ("A1", "A3")
     exclude_augmented: bool = True
@@ -179,9 +207,11 @@ class AlertCfg:
 
 @dataclass(frozen=True)
 class Settings:
-    mode: str = "paper"
+    mode: str = "paper"          # 只用来区分是否实盘：live = 实盘；scan / paper 都是不下真单
     bankroll_usd: float = 1800
     scan: ScanCfg = field(default_factory=ScanCfg)
+    run: RunCfg = field(default_factory=RunCfg)
+    config_path: Path | None = None
     strategy_a: StrategyACfg = field(default_factory=StrategyACfg)
     risk: RiskCfg = field(default_factory=RiskCfg)
     execution: ExecCfg = field(default_factory=ExecCfg)
@@ -231,6 +261,8 @@ def load_settings(path: str | Path | None = None, mode: str | None = None) -> Se
         mode=m,
         bankroll_usd=float(raw.get("bankroll_usd", 1800)),
         scan=_mk(ScanCfg, raw.get("scan")),
+        run=parse_run(raw),
+        config_path=p,
         strategy_a=_mk(StrategyACfg, sa),
         risk=_mk(RiskCfg, raw.get("risk")),
         execution=_mk(ExecCfg, raw.get("execution")),

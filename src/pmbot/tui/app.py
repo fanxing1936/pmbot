@@ -67,7 +67,13 @@ def hm(ts: float | None) -> str:
 def engine_line() -> Text:
     info = procs.running()
     if info:
-        mode = {"scan": "扫描 + 影子模拟盘", "paper": "模拟盘 + 影子模拟盘", "live": "实盘 + 影子模拟盘"}.get(info.get("mode"), info.get("mode"))
+        if "scan" in info:
+            on = [n for n, k in (("扫描", "scan"), ("实盘", "live"), ("模拟盘", "paper"), ("影子盘", "shadow"))
+                  if info.get(k)]
+            mode = " + ".join(on) or "全部关闭（空转）"
+        else:   # 旧版本引擎
+            mode = {"scan": "扫描 + 影子盘", "paper": "扫描 + 模拟盘 + 影子盘",
+                    "live": "扫描 + 实盘 + 影子盘"}.get(info.get("mode"), info.get("mode"))
         return Text.assemble(("● ", GREEN), ("引擎运行中  ", f"bold {GREEN}"),
                              (f"{mode} · PID {info['pid']} · 已运行 {ago(info.get('started')).replace('前', '')}",
                               TEXT))
@@ -518,24 +524,53 @@ class RunScreen(Screen):
     def compose(self) -> ComposeResult:
         with Vertical(classes="pane"):
             yield Static("", id="run-status")
-            yield OptionList(
-                Option(Text.assemble(("启动：扫描 + 影子模拟盘", "bold"), ("   推荐，先积累数据", MUTED)), id="scan"),
-                Option(Text.assemble(("启动：模拟盘 + 影子模拟盘", "bold"), ("   一次扫描，两个账本同时模拟", MUTED)), id="paper"),
-                Option(Text.assemble(("停止", "bold"), ("   当前这一轮结束后退出，退出前自动备份", MUTED)), id="stop"),
-                id="run-menu",
-            )
+            yield OptionList(*self._options(), id="run-menu")
             yield RichLog(id="log", max_lines=2000, wrap=False, highlight=False, markup=False)
         yield Footer()
 
+    SWITCH_HINT = {"scan": "记录盘口、机会、边际快照（雷达和 K 线的数据），建议一直开",
+                   "paper": "模拟盘账本，只模拟成交",
+                   "shadow": "影子盘账本，只模拟成交"}
+
+    def _options(self) -> list:
+        from ..config import RUN_SWITCHES, read_run_flags
+        f = read_run_flags()
+        opts = []
+        for k, label in RUN_SWITCHES.items():
+            on = getattr(f, k)
+            opts.append(Option(Text.assemble(("● 开  " if on else "○ 关  ", f"bold {BRIGHT}" if on else MUTED),
+                                             (label, "bold"), (f"   {self.SWITCH_HINT[k]}", MUTED)), id=f"sw:{k}"))
+        opts.append(None)
+        if procs.running():
+            opts.append(Option(Text.assemble(("停止引擎", "bold"), ("   当前这一轮结束后退出，退出前自动备份", MUTED)),
+                               id="stop"))
+        else:
+            opts.append(Option(Text.assemble(("启动引擎", "bold"), ("   按上面的开关在后台运行", MUTED)), id="start"))
+        return opts
+
+    def _rebuild(self) -> None:
+        ol = self.query_one("#run-menu", OptionList)
+        hi = ol.highlighted
+        ol.clear_options()
+        ol.add_options(self._options())
+        if hi is not None:
+            ol.highlighted = min(hi, ol.option_count - 1)
+
     def on_mount(self) -> None:
         self.query_one("#run-menu", OptionList).focus()
+        self._engine_up = bool(procs.running())
         self._pos = 0
         self._refresh()
         self.set_interval(2, self._refresh)
 
     def _refresh(self) -> None:
+        running = bool(procs.running())
+        if running != getattr(self, "_engine_up", running):
+            self._engine_up = running
+            self._rebuild()
         self.query_one("#run-status", Static).update(Group(
             engine_line(),
+            Text("三个开关互相独立，引擎运行中切换也会在下一轮（几秒内）生效，不用重启。", style=MUTED),
             Text("实盘不能从界面启动：需要在终端运行 pmbot run --mode live --i-understand-live 并确认", style=MUTED)))
         lines = procs.tail_log(400)
         log = self.query_one("#log", RichLog)
@@ -550,15 +585,24 @@ class RunScreen(Screen):
     @on(OptionList.OptionSelected, "#run-menu")
     def _act(self, ev: OptionList.OptionSelected) -> None:
         app: PmbotApp = self.app  # type: ignore[assignment]
+        oid = ev.option.id or ""
         try:
-            if ev.option.id == "stop":
+            if oid.startswith("sw:"):
+                from ..config import RUN_SWITCHES, read_run_flags, set_yaml_value
+                k = oid[3:]
+                on = not getattr(read_run_flags(), k)
+                set_yaml_value("run", k, "true" if on else "false")
+                when = "下一轮生效" if procs.running() else "启动时生效"
+                self.notify(f"{RUN_SWITCHES[k]}已{'打开' if on else '关闭'}（{when}）")
+                self._rebuild()
+            elif oid == "stop":
                 if not procs.running():
                     self.notify("引擎没有在运行", severity="warning")
                     return
                 app.cfg.stop_request.write_text("stop\n", encoding="utf-8")
                 self.notify("已发送停止请求，几秒到一分钟内退出（会先备份）")
-            else:
-                pid = procs.start_background(ev.option.id)
+            elif oid == "start":
+                pid = procs.start_background()
                 self.notify(f"已在后台启动（PID {pid}），关掉这个界面也会继续运行")
         except Exception as e:  # noqa: BLE001
             self.notify(str(e), severity="error")

@@ -67,7 +67,7 @@ After=network-online.target
 
 [Service]
 User=<你的用户名>
-ExecStart=/usr/local/bin/pmbot run --mode scan
+ExecStart=/usr/local/bin/pmbot run
 Restart=on-failure
 RestartSec=30
 KillSignal=SIGTERM

@@ -38,7 +38,40 @@ def _logging(level: str) -> None:
 
 
 # ====================================================================== 动作
+def _apply_switch_args(a, legacy_mode: bool = False) -> None:
+    """--scan/--no-scan 等参数直接写进配置文件的 run 节，运行中的引擎下一轮就会读到。
+
+    旧用法 --mode scan / --mode paper 也照样能用：分别等于关 / 开模拟盘。
+    """
+    from .config import RUN_SWITCHES, set_yaml_value
+    want = {k: getattr(a, k, None) for k in RUN_SWITCHES}
+    if legacy_mode and getattr(a, "mode", None) in ("scan", "paper") and want["paper"] is None:
+        want["paper"] = a.mode == "paper"
+    for k, v in want.items():
+        if v is not None:
+            set_yaml_value("run", k, "true" if v else "false")
+
+
+def cmd_switch(a) -> int:
+    from .config import RUN_SWITCHES, read_run_flags, set_yaml_value
+    from .procs import running
+    if a.name:
+        if a.state is None:
+            con.print("[red]用法：pmbot switch scan|paper|shadow on|off[/]")
+            return 1
+        set_yaml_value("run", a.name, "true" if a.state == "on" else "false")
+    f = read_run_flags()
+    for k, label in RUN_SWITCHES.items():
+        on = getattr(f, k)
+        con.print(f"  {label:<4} {'[bold]● 开[/]' if on else '[dim]○ 关[/]'}   [dim]pmbot switch {k} {'off' if on else 'on'}[/]")
+    if a.name:
+        con.print("运行中的引擎会在下一轮（几秒内）生效，不用重启。" if running() else "下次启动时生效：pmbot start")
+    return 0
+
+
 def cmd_run(a) -> int:
+    if a.config is None:
+        _apply_switch_args(a)
     cfg = load_settings(a.config, mode=a.mode)
     _logging(cfg.log_level)
     if cfg.mode == "live":
@@ -147,13 +180,20 @@ def cmd_backup(a) -> int:
 
 
 def cmd_start(a) -> int:
-    from .procs import log_path, start_background
+    from .config import RUN_SWITCHES, read_run_flags
+    from .procs import log_path, running, start_background
+    if running():
+        con.print("[red]已经在运行。改开关不用重启：pmbot switch scan|paper|shadow on|off[/]")
+        return 1
+    _apply_switch_args(a, legacy_mode=True)
     try:
-        pid = start_background(a.mode)
+        pid = start_background()
     except RuntimeError as e:
         con.print(f"[red]{e}[/]")
         return 1
-    con.print(f"已在后台启动（PID {pid}，模式 {a.mode}），关掉终端也会继续运行。日志：{log_path()}")
+    f = read_run_flags()
+    on = " + ".join(label for k, label in RUN_SWITCHES.items() if getattr(f, k)) or "全部关闭"
+    con.print(f"已在后台启动（PID {pid}：{on}），关掉终端也会继续运行。日志：{log_path()}")
     con.print("查看：pmbot（全屏界面）或 pmbot status；停止：pmbot stop")
     return 0
 
@@ -299,16 +339,24 @@ def menu() -> int:
 
 
 # ====================================================================== 参数
+def _switch_args(p: argparse.ArgumentParser) -> None:
+    g = p.add_argument_group("开关（写进配置文件，之后一直有效）")
+    g.add_argument("--scan", action=argparse.BooleanOptionalAction, default=None, help="扫描并记录（默认开）")
+    g.add_argument("--paper", action=argparse.BooleanOptionalAction, default=None, help="模拟盘")
+    g.add_argument("--shadow", action=argparse.BooleanOptionalAction, default=None, help="影子模拟盘")
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="pmbot", description="Polymarket 互斥套利 + 组合错价程序")
     p.add_argument("--config", help="配置文件路径（默认 config/settings.yaml）")
     sp = p.add_subparsers(dest="cmd")
 
     r = sp.add_parser("run", help="运行引擎")
-    r.add_argument("--mode", choices=["scan", "paper", "live"], help="覆盖配置文件里的 mode")
+    r.add_argument("--mode", choices=["scan", "paper", "live"], help="live = 实盘；scan / paper 都不下真单（账户用开关控制）")
     r.add_argument("--once", action="store_true", help="只跑一轮")
     r.add_argument("--no-combos", action="store_true", help="不运行组合策略")
     r.add_argument("--i-understand-live", action="store_true", help="实盘确认（live 模式必需）")
+    _switch_args(r)
     r.set_defaults(fn=cmd_run)
 
     s = sp.add_parser("status", help="账户与持仓")
@@ -343,8 +391,14 @@ def build_parser() -> argparse.ArgumentParser:
     b.set_defaults(fn=cmd_backup)
 
     st = sp.add_parser("start", help="在后台启动引擎（关掉终端也继续运行）")
-    st.add_argument("--mode", choices=["scan", "paper"], default="scan")
+    st.add_argument("--mode", choices=["scan", "paper"], help="旧用法：scan = 关模拟盘，paper = 开模拟盘")
+    _switch_args(st)
     st.set_defaults(fn=cmd_start)
+
+    sw = sp.add_parser("switch", help="查看 / 切换 扫描、模拟盘、影子盘 三个开关（运行中即时生效）")
+    sw.add_argument("name", nargs="?", choices=["scan", "paper", "shadow"])
+    sw.add_argument("state", nargs="?", choices=["on", "off"])
+    sw.set_defaults(fn=cmd_switch)
     sp.add_parser("stop", help="让后台运行的程序正常退出（会先备份）").set_defaults(fn=cmd_stop)
     sp.add_parser("config", help="查看当前配置").set_defaults(fn=cmd_config)
     sp.add_parser("latency", help="延迟测试").set_defaults(fn=cmd_latency)

@@ -54,9 +54,21 @@ def running() -> dict | None:
 class RunLock:
     """同一个数据目录只允许一个引擎在跑，否则两个引擎会对同一个账本重复下单。"""
 
-    def __init__(self, mode: str):
+    def __init__(self, mode: str, **extra):
         self.mode = mode
+        self.extra = extra
+        self.started = time.time()
         self.held = False
+
+    def _write(self) -> None:
+        info = {"pid": os.getpid(), "mode": self.mode, "started": self.started, **self.extra}
+        lock_path().write_text(json.dumps(info), encoding="utf-8")
+
+    def update(self, **extra) -> None:
+        """运行中开关变了，同步到锁文件，界面据此显示当前在跑什么。"""
+        self.extra.update(extra)
+        if self.held:
+            self._write()
 
     def __enter__(self) -> "RunLock":
         other = running()
@@ -64,9 +76,8 @@ class RunLock:
             raise RuntimeError(f"已经有一个引擎在运行（PID {other['pid']}，模式 {other.get('mode')}）。"
                                f"先运行 pmbot stop 停掉它")
         lock_path().parent.mkdir(parents=True, exist_ok=True)
-        lock_path().write_text(json.dumps({"pid": os.getpid(), "mode": self.mode, "started": time.time()}),
-                               encoding="utf-8")
         self.held = True
+        self._write()
         return self
 
     def __exit__(self, *exc) -> None:
@@ -79,8 +90,11 @@ class RunLock:
                 pass
 
 
-def start_background(mode: str = "scan") -> int:
-    """在后台启动引擎（关掉终端也继续运行），输出写到 scan.log。返回 PID。"""
+def start_background(mode: str = "paper") -> int:
+    """在后台启动引擎（关掉终端也继续运行），输出写到 scan.log。返回 PID。
+
+    扫描 / 模拟盘 / 影子盘 三个开关在配置文件的 run 节里，引擎运行中也会随时读取。
+    """
     if mode == "live":
         raise RuntimeError("实盘不能从这里后台启动，请在终端里手动运行并确认")
     other = running()
