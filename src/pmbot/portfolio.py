@@ -149,6 +149,25 @@ class Portfolio:
             return 0.0, 0
         return sum(r[0] for r in rows) / len(rows), len(rows)
 
+    def last_failure_ts(self, event_id: str) -> float:
+        """这个事件最近一次下单失败（腿不全 / 第一条腿没买到）的时间。"""
+        r = self.db.execute("SELECT MAX(ts) FROM executions WHERE mode=? AND event_id=? AND ok=0",
+                            (self.mode, event_id)).fetchone()
+        return r[0] or 0.0
+
+    def open_count(self, event_id: str, strategy: str = "A1") -> int:
+        r = self.db.execute("SELECT COUNT(*) FROM positions WHERE mode=? AND event_id=? AND strategy=? "
+                            "AND status='open'", (self.mode, event_id, strategy)).fetchone()
+        return r[0]
+
+    def leg_fail_rate(self, window: int) -> tuple[float, int]:
+        """最近若干次 A1 执行里，买到一部分腿后失败（需要回滚）的比例。"""
+        rows = self.db.execute("SELECT rolled_back FROM executions WHERE mode=? AND strategy='A1' "
+                               "ORDER BY id DESC LIMIT ?", (self.mode, window)).fetchall()
+        if not rows:
+            return 0.0, 0
+        return sum(r[0] for r in rows) / len(rows), len(rows)
+
     def last_execution_ts(self, event_id: str) -> float:
         r = self.db.execute("SELECT MAX(ts) FROM executions WHERE mode=? AND event_id=?",
                             (self.mode, event_id)).fetchone()

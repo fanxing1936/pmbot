@@ -41,8 +41,13 @@ class RiskManager:
             if n >= 5 and rate > r.rollback_rate_stop:
                 return RiskDecision(False, f"最近 {n} 次执行回滚率 {rate:.0%} 超过上限")
 
-        if time.time() - self.pf.last_execution_ts(event_id) < r.event_cooldown_sec:
+        now = time.time()
+        if now - self.pf.last_execution_ts(event_id) < r.event_cooldown_sec:
             return RiskDecision(False, "事件冷却中")
+        if strategy.startswith("A") and now - self.pf.last_failure_ts(event_id) < r.fail_cooldown_sec:
+            return RiskDecision(False, f"这个事件 {r.fail_cooldown_sec / 3600:.0f} 小时内下单失败过，暂不再碰")
+        if strategy == "A1" and self.pf.open_count(event_id, "A1") >= r.max_open_per_event:
+            return RiskDecision(False, f"这个事件已持有 {r.max_open_per_event} 笔，不再加仓")
 
         room = [
             ("单事件敞口", r.max_event_exposure_pct * bank - self.pf.exposure(event_id=event_id)),

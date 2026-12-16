@@ -15,6 +15,7 @@ scan:
   events_refresh_sec: 600  # 事件列表刷新间隔（秒）
   books_chunk: 200         # 每次批量拉取盘口的 token 数
   workers: 4               # 并发请求数
+  stale_round_sec: 30      # 一轮扫描超过这么久（休眠 / 断网），这一轮的盘口不拿来下单
   shadow_bankroll_usd: 1500  # 影子模拟盘的初始资金
 
 strategy_a:                # 互斥（negRisk）整套套利
@@ -25,6 +26,7 @@ strategy_a:                # 互斥（negRisk）整套套利
   max_usd_per_opp: 90      # 单个机会最大投入（约为 1800 的 5%）
   min_hours_to_end: 6      # 距结算太近不做
   max_days_to_end: 180     # A1 持有期上限（A3 当场离场，不受此限）
+  min_annualized: 0.15     # 下单门槛：A1 持有到结算的年化至少 15%（扫描照常记录所有机会）
 
 risk:
   max_event_exposure_pct: 0.10   # 单个事件最大敞口
@@ -33,6 +35,9 @@ risk:
   rollback_window: 20            # 统计最近多少次执行
   rollback_rate_stop: 0.20       # 回滚率超过即暂停策略 A
   event_cooldown_sec: 60         # 同一事件两次执行的最小间隔
+  fail_cooldown_sec: 86400       # 某个事件下单失败（腿不全）后，24 小时内不再碰它
+  max_open_per_event: 2          # 同一事件最多同时持有几笔 A1
+  unwind_fail_prior: 0.10        # 估算"腿不全"概率的先验：利润要大于 失败率 × 卖回亏损 才下单
   kill_switch_file: STOP         # 项目根目录下存在这个文件 → 立即停止开仓
 
 execution:
@@ -43,7 +48,9 @@ execution:
 exits:
   check_interval_sec: 30         # 检查持仓的间隔
   a1_capture_ratio: 0.80         # 提前卖出整套能拿到"持有到结算利润"的 80% 以上 → 止盈离场
-  residual_timeout_sec: 300      # 回滚残留仓位：超过这个时间仍卖不掉就按买一价清掉
+  residual_timeout_sec: 300      # 残留腿：先尝试补齐缺腿；超过这个时间仍卖不回买入价，按下面两条处理
+  residual_complete_max_loss_pct: 0.03   # 补齐缺腿后整套成本最多比兑付高 3%，就补齐
+  residual_hold_max_usd: 60              # 金额不超过 $60 的残留持有到结算，不按买一价甩卖；超过才清掉
 
 combos:
   enabled: true

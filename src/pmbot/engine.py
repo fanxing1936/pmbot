@@ -201,21 +201,63 @@ class Engine:
         if not d.ok:
             self._say((tag, o.strategy, o.event_id, "why"), d.reason, "   [%s] 风控拦截：%s", tag, d.reason)
             return
-        consumed = getattr(acct.trader, "consumed", None)
-        if consumed is not None:
-            # 模拟盘：扣掉本账户之前已经“吃掉”的挂单后重新评估，避免同一档挂单被重复买到
-            again = [x for x in evaluate_event(ev, consumed.apply_all(books), sa, now_dt)
-                     if x.strategy == o.strategy]
-            if not again:
-                self._say((tag, o.strategy, o.event_id, "why"), "consumed",
-                          "   [%s] 这几档挂单已被本账户吃掉（直到它们从盘口消失前不重复计入）", tag)
+        if o.strategy == "A1":
+            ann = o.annualized if o.annualized is not None else o.profit_pct * 365 / sa.max_days_to_end
+            if ann < sa.min_annualized:
+                self._say((tag, o.strategy, o.event_id, "why"), "ann",
+                          "   [%s] 不下单：年化 %.1f%% 低于门槛 %.0f%%（资金要锁到结算）", tag, ann * 100,
+                          sa.min_annualized * 100)
                 return
-            o = again[0]
-        res = acct.executor.execute_a1(ev, o, d.max_capital) if o.strategy == "A1"             else acct.executor.execute_a3(ev, o, d.max_capital)
+        # 下单前按这个账户重新拉一次最新盘口再评估：扫描时的盘口可能已经过去几秒
+        # （模拟盘的 books() 还会扣掉本账户之前"吃掉"的挂单，避免同一档挂单被重复买到）
+        tokens = [x.yes_token for x in ev.outcomes]
+        try:
+            fresh = acct.trader.books(tokens)
+        except Exception as e:  # noqa: BLE001
+            self._say((tag, o.strategy, o.event_id, "why"), "books", "   [%s] 拉取最新盘口失败：%s", tag, e)
+            return
+        again = [x for x in evaluate_event(ev, fresh, sa, now_dt) if x.strategy == o.strategy]
+        if not again:
+            self._say((tag, o.strategy, o.event_id, "why"), "gone",
+                      "   [%s] 下单前重新看盘口，机会已经没了（或那几档已被本账户吃掉）", tag)
+            return
+        o = again[0]
+        if o.strategy == "A1":
+            why = self._unwind_gate(acct, ev, o, fresh, d.max_capital)
+            if why:
+                self._say((tag, o.strategy, o.event_id, "why"), "unwind", "   [%s] 不下单：%s", tag, why)
+                return
+            res = acct.executor.execute_a1(ev, o, d.max_capital, books=fresh)
+        else:
+            res = acct.executor.execute_a3(ev, o, d.max_capital)
         if res.ok or res.position_id:
             self.alert(f"[{tag}] {res.message}")
         else:
             self._say((tag, o.strategy, o.event_id, "why"), res.message, "   [%s] 未执行：%s", tag, res.message)
+
+    def _unwind_gate(self, acct: Account, ev, o, books, max_capital: float) -> str | None:
+        """把"腿不全"的代价算进去：利润 ≥ 失败概率 × 失败时卖回已买腿要亏的钱，才值得做。
+
+        失败时最坏情况：最难的腿已经先买到，其余腿只买到一部分，要按买一价卖回。
+        这里保守地按"所有腿都按买一价卖回"估算。
+        """
+        scale = min(1.0, max_capital / o.capital) if o.capital > 0 else 0.0
+        shares = o.shares * scale
+        unwind = 0.0
+        for out, leg in zip(ev.outcomes, o.legs):
+            b = books.get(out.yes_token)
+            bid = b.bids[0][0] if b and b.bids else 0.0
+            avg = leg["gross"] / leg["shares"] if leg.get("shares") else leg["worst_price"]
+            unwind += max(0.0, avg - bid) * shares
+        rate, n = acct.pf.leg_fail_rate(self.cfg.risk.rollback_window)
+        prior = self.cfg.risk.unwind_fail_prior
+        p_fail = (rate * n + prior * 5) / (n + 5)      # 样本少时向先验收缩
+        expected_loss = p_fail * unwind
+        profit = o.profit * scale
+        if profit < expected_loss:
+            return (f"利润 ${profit:.2f} < 腿不全的期望损失 ${expected_loss:.2f}"
+                    f"（失败率约 {p_fail:.0%} × 卖回亏损 ${unwind:.2f}）")
+        return None
 
     def _say(self, key, sig: str, msg: str, *args) -> None:
         """同一个机会每轮都会被扫到；内容不变时 QUIET_SEC 秒内只记一次日志，避免刷屏。"""
@@ -351,6 +393,11 @@ class Engine:
         now_dt = datetime.now(timezone.utc)
         opps = [o for e in eligible for o in evaluate_event(e, books, sa, now_dt) if o.strategy in sa.enabled]
         ts = time.time()
+        stale = ts - t0 > self.cfg.scan.stale_round_sec
+        if stale and trading:
+            # 电脑休眠 / 网络卡住时，这一轮的盘口可能是很久以前的，不拿来下单（扫描照常记录）
+            self._say(("stale",), "", "本轮用时 %.0fs，盘口可能已过时，这一轮不下单", ts - t0)
+            trading = []
         if not scan:   # 扫描关了：照常评估并交易，只是不写扫描记录
             for o in sorted(opps, key=lambda x: -x.profit):
                 for acct in trading:

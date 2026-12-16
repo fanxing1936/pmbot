@@ -1,6 +1,7 @@
 """离场管理：主动止盈、残留仓位清理、结算兑付。"""
 from __future__ import annotations
 
+import json
 import logging
 import time
 
@@ -103,8 +104,26 @@ class ExitManager:
 
     # ---------------------------------------------------------- 残留清理
     def _residual(self, p: Position) -> str | None:
+        """残留腿（A1 腿不全留下的方向性敞口）的处理顺序：
+
+        1. 能用不太贵的价格补齐缺的腿 → 补齐，变回一整套（结算必兑付 $1/套）
+        2. 能按接近买入价卖回 → 卖回
+        3. 超时后：金额不大 → 持有到结算（期望价值≈成本，不白付买卖价差）；金额大 → 按买一价清掉
+        """
+        m = self._complete_residual(p)
+        if m:
+            return m
+        if p.meta.get("hold"):
+            return None   # 已决定持有到结算（结算由 _settle_if_resolved 处理）
         age = time.time() - p.opened_ts
-        dump = age > self.cfg.exits.residual_timeout_sec
+        timed_out = age > self.cfg.exits.residual_timeout_sec
+        if timed_out and p.cost <= self.cfg.exits.residual_hold_max_usd:
+            self.pf.db.execute("UPDATE positions SET meta_json=? WHERE id=?",
+                               (json.dumps({**p.meta, "hold": True}, ensure_ascii=False), p.id))
+            self.pf.db.commit()
+            return (f"#{p.id} 残留腿成本 ${p.cost:.2f} 卖不回买入价，持有到结算"
+                    f"（不按买一价甩卖，避免白付买卖价差）")
+        dump = timed_out
         floor_pct = 1 - self.cfg.execution.rollback_max_loss_pct
         orders = [OrderReq(l.token, "SELL", 0.001 if dump else max(0.001, round(l.avg_price * floor_pct, 4)),
                            round(l.shares, 2), self.fee_lookup(l.token), "FAK") for l in p.legs]
@@ -124,6 +143,51 @@ class ExitManager:
             self.pf.open_position(strategy="RESIDUAL", event_id=p.event_id, slug=p.slug, title=p.title,
                                   legs=remain, shares=0, cost=basis_left, expected_payout=0, meta=p.meta)
         return f"#{p.id} 残留清理：收回 ${proceeds:.2f}，盈亏 ${pnl:+.2f}"
+
+    def _complete_residual(self, p: Position) -> str | None:
+        """把缺的腿买回来，凑成一整套。整套成本不超过兑付的 (1 + 容忍度) 才做。"""
+        missing = p.meta.get("missing") or []
+        if not missing or not p.legs:
+            return None
+        shares = round(min(l.shares for l in p.legs), 2)
+        if shares <= 0 or any(abs(l.shares - shares) > 0.01 for l in p.legs):
+            return None
+        books = self.trader.books([m["token"] for m in missing])
+        legs = []
+        for m in missing:
+            b = books.get(m["token"])
+            if not b or not b.asks:
+                return None
+            legs.append(Leg(m["name"], b.asks, self.fee_lookup(m["token"])))
+        # unit_value 取一个很大的数：这里不判断盈利（由下面的总成本判断），只按深度买够股数
+        fill = walk_set(legs, side="buy", unit_value=1e6, max_shares=shares)
+        if fill.shares + 1e-6 < shares:
+            return None
+        total = p.cost + fill.net
+        if total > shares * (1 + self.cfg.exits.residual_complete_max_loss_pct):
+            return None
+        orders = [OrderReq(m["token"], "BUY", acc["worst_price"], shares, self.fee_lookup(m["token"]), "FOK")
+                  for m, acc in zip(missing, fill.per_leg)]
+        fills = self.trader.post_batch(orders)
+        got = [(m, f) for m, f in zip(missing, fills) if f.ok]
+        if not got:
+            return None
+        spent = sum(f.notional + f.fee for _, f in got)
+        new_legs = list(p.legs) + [PosLeg(m["token"], m["name"], f.shares, f.avg_price, m["condition_id"],
+                                          m["market_id"]) for m, f in got]
+        still = [m for m, f in zip(missing, fills) if not f.ok]
+        # 原残留按成本结转（不计盈亏），连同补进来的腿开一笔新仓
+        self.pf.close_position(p.id, proceeds=p.cost, status="closed", reason="补齐缺腿")
+        if still:
+            self.pf.open_position(strategy="RESIDUAL", event_id=p.event_id, slug=p.slug, title=p.title,
+                                  legs=new_legs, shares=0, cost=p.cost + spent, expected_payout=0,
+                                  meta={**p.meta, "missing": still})
+            return f"#{p.id} 残留补进 {len(got)} 条腿，还缺 {len(still)} 条"
+        pid = self.pf.open_position(strategy="A1", event_id=p.event_id, slug=p.slug, title=p.title, legs=new_legs,
+                                    shares=shares, cost=p.cost + spent, expected_payout=shares,
+                                    meta={"from": "残留补齐"})
+        return (f"#{p.id} 残留已补齐成整套 → #{pid}：总成本 ${p.cost + spent:.2f}，"
+                f"结算兑付 ${shares:.2f}（{p.title[:40]}）")
 
     # ---------------------------------------------------------- 结算
     def _settle_if_resolved(self, p: Position) -> str | None:

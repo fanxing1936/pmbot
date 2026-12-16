@@ -96,6 +96,7 @@ class ScanCfg:
     events_refresh_sec: float = 600
     books_chunk: int = 200
     workers: int = 4
+    stale_round_sec: float = 30       # 一轮扫描超过这么久（休眠 / 断网），这一轮的盘口不拿来下单
     shadow_enabled: bool = True        # 扫描时同时跑"影子模拟盘"
     shadow_bankroll_usd: float = 1500  # 影子模拟盘的初始资金
 
@@ -137,6 +138,7 @@ class StrategyACfg:
     max_usd_per_opp: float = 90
     min_hours_to_end: float = 6
     max_days_to_end: float = 180
+    min_annualized: float = 0.15       # 下单门槛：A1 持有到结算的年化至少这么多（扫描照常记录所有机会）
 
 
 @dataclass(frozen=True)
@@ -147,6 +149,9 @@ class RiskCfg:
     rollback_window: int = 20
     rollback_rate_stop: float = 0.20
     event_cooldown_sec: float = 60
+    fail_cooldown_sec: float = 86400   # 某个事件下单失败（腿不全）后，这么久之内不再碰它
+    max_open_per_event: int = 2        # 同一事件最多同时持有几笔 A1
+    unwind_fail_prior: float = 0.10    # 估算"腿不全"概率的先验（样本少时用）
     kill_switch_file: str = "STOP"
 
 
@@ -162,6 +167,8 @@ class ExitCfg:
     check_interval_sec: float = 30
     a1_capture_ratio: float = 0.80
     residual_timeout_sec: float = 300
+    residual_complete_max_loss_pct: float = 0.03   # 补齐缺腿后整套成本最多比兑付高这么多，就补齐
+    residual_hold_max_usd: float = 60              # 卖不掉的残留不超过这个金额就持有到结算，不按买一价甩卖
 
 
 @dataclass(frozen=True)

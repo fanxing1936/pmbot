@@ -26,6 +26,20 @@ def _floor2(x: float) -> float:
     return math.floor(x * 100 + 1e-9) / 100
 
 
+def hardest_leg(orders: list[OrderReq], books: dict) -> int:
+    """最难成交的腿：限价内可吃的挂单量 / 需要的股数 最小的那条（没有盘口信息时取第一条）。"""
+    best, best_slack = 0, float("inf")
+    for i, o in enumerate(orders):
+        b = books.get(o.token)
+        if b is None:
+            continue
+        avail = sum(s for p, s in b.asks if p <= o.price + 1e-12)
+        slack = avail / o.shares if o.shares > 0 else float("inf")
+        if slack < best_slack:
+            best, best_slack = i, slack
+    return best
+
+
 class Executor:
     def __init__(self, cfg: Settings, trader: Trader, portfolio: Portfolio):
         self.cfg = cfg
@@ -33,7 +47,8 @@ class Executor:
         self.pf = portfolio
 
     # ------------------------------------------------------------------ A1
-    def execute_a1(self, ev: NegRiskEvent, opp: Opportunity, max_capital: float) -> ExecResult:
+    def execute_a1(self, ev: NegRiskEvent, opp: Opportunity, max_capital: float,
+                   books: dict | None = None) -> ExecResult:
         scale = min(1.0, max_capital / opp.capital) if opp.capital > 0 else 0
         shares = _floor2(opp.shares * scale)
         min_size = max(o.min_size for o in ev.outcomes)
@@ -43,7 +58,20 @@ class Executor:
         for o, leg in zip(ev.outcomes, opp.legs):
             px = min(0.999, leg["worst_price"] + self.cfg.execution.slippage_ticks * o.tick)
             orders.append(OrderReq(o.yes_token, "BUY", round(px, 6), shares, o.fees, "FOK"))
-        fills = self.trader.post_batch(orders)
+
+        # 先单独买最难成交的那条腿：买不到就什么都不买，不会留下残留腿
+        first = hardest_leg(orders, books or {})
+        f0 = self.trader.post_batch([orders[first]])[0]
+        if not f0.ok:
+            self.pf.record_execution(strategy="A1", event_id=ev.event_id, ok=False, rolled_back=False,
+                                     detail=f"最难的一条腿 {ev.outcomes[first].name} 没买到，未开仓")
+            self.pf.db.commit()
+            return ExecResult(False, f"最难成交的腿（{ev.outcomes[first].name[:30]}）没买到，没有开仓，无损失")
+        rest = [i for i in range(len(orders)) if i != first]
+        rest_fills = self.trader.post_batch([orders[i] for i in rest]) if rest else []
+        fills: list[Fill] = [f0] * len(orders)
+        for i, f in zip(rest, rest_fills):
+            fills[i] = f
 
         if all(f.ok for f in fills):
             cost = sum(f.notional + f.fee for f in fills)
@@ -57,11 +85,13 @@ class Executor:
             return ExecResult(True, f"A1 买齐 {len(fills)} 条腿 × {shares} 股，成本 ${cost:.2f}，"
                                     f"结算兑付 ${shares:.2f}", pid, shares - cost)
 
-        loss = self._rollback(ev, fills, [o.yes_token for o in ev.outcomes], strategy="A1")
+        loss, residual_cost = self._rollback(ev, fills, [o.yes_token for o in ev.outcomes], strategy="A1")
         bad = [o.name for o, f in zip(ev.outcomes, fills) if not f.ok]
-        return ExecResult(False, f"A1 腿不全（失败：{', '.join(bad)[:80]}），已回滚，损失 ${loss:.2f}")
+        tail = f"；残留腿成本 ${residual_cost:.2f} 交给离场模块（先尝试补齐缺腿）" if residual_cost > 0 else ""
+        return ExecResult(False, f"A1 腿不全（失败：{', '.join(bad)[:80]}），已卖回部分亏 ${loss:.2f}{tail}")
 
-    def _rollback(self, ev: NegRiskEvent, fills: list[Fill], tokens: list[str], strategy: str) -> float:
+    def _rollback(self, ev: NegRiskEvent, fills: list[Fill], tokens: list[str],
+                  strategy: str) -> tuple[float, float]:
         """把已成交的腿卖掉。卖不掉的部分转成 RESIDUAL 持仓交给离场模块处理。"""
         floor_pct = 1 - self.cfg.execution.rollback_max_loss_pct
         reqs, idx = [], []
@@ -88,9 +118,14 @@ class Executor:
                     residual.append(PosLeg(r.token, o.name, left, f.avg_price, o.condition_id, o.market_id))
                     residual_cost += basis - part_basis
         if residual:
+            have = {l.token for l in residual}
+            missing = [{"token": o.yes_token, "name": o.name, "condition_id": o.condition_id,
+                        "market_id": o.market_id, "tick": o.tick, "min_size": o.min_size,
+                        "fee_rate": getattr(o.fees, "rate", 0.0)}
+                       for o in ev.outcomes if o.yes_token not in have] if strategy == "A1" else []
             self.pf.open_position(strategy="RESIDUAL", event_id=ev.event_id, slug=ev.slug, title=ev.title,
                                   legs=residual, shares=0, cost=residual_cost, expected_payout=0,
-                                  meta={"from": strategy})
+                                  meta={"from": strategy, "missing": missing})
             # open_position 扣了现金；这部分成本本来已经花掉了，补回来避免重复扣
             self.pf._cash(residual_cost, "残留仓位成本结转", None)
             self.pf.db.commit()
@@ -102,7 +137,7 @@ class Executor:
         self.pf._cash(-spent, f"{strategy} 回滚：买入花费", None)
         self.pf._cash(spent - loss - residual_cost, f"{strategy} 回滚：卖出收回", None)
         self.pf.db.commit()
-        return loss
+        return loss, residual_cost
 
     # ------------------------------------------------------------------ A3
     def execute_a3(self, ev: NegRiskEvent, opp: Opportunity, max_capital: float) -> ExecResult:

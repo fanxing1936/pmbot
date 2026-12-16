@@ -317,3 +317,97 @@ def test_parse_run_keeps_old_configs_working():
     assert parse_run({"scan": {"shadow_enabled": False}}).shadow is False
     assert parse_run({}).scan is True
     assert parse_run({"mode": "scan", "run": {"paper": True}}).paper is True
+
+
+# ---------------------------------------------------------------- 算法改进
+def test_hardest_leg_bought_first_and_failure_costs_nothing(setup):
+    from pmbot.execution.executor import hardest_leg
+    cfg, pf = setup
+    ev = _ev()
+    books = {f"y{i}": _book(f"y{i}", asks=[(0.3, 100)], bids=[(0.29, 100)]) for i in range(3)}
+    books["y2"] = _book("y2", asks=[(0.3, 30)], bids=[(0.29, 100)])          # y2 最薄
+    opp = evaluate_event(ev, books, cfg.strategy_a)[0]
+    orders = [OrderReq(f"y{i}", "BUY", 0.3, opp.shares, F0, "FOK") for i in range(3)]
+    assert hardest_leg(orders, books) == 2
+    tr = FakeTrader(books, fail_tokens={"y2"})
+    res = Executor(cfg, tr, pf).execute_a1(ev, opp, opp.capital, books=books)
+    assert not res.ok and "无损失" in res.message
+    assert [c[1] for c in tr.calls] == ["y2"]                  # 只试了最难的那条腿，其余没买
+    assert pf.open_positions() == [] and pf.cash() == pytest.approx(1800)
+    assert pf.last_failure_ts("e1") > 0                         # 记成一次失败（触发冷却）
+
+
+def test_residual_is_completed_into_a_full_set(setup):
+    cfg, pf = setup
+    ev = _ev()
+    books = {f"y{i}": _book(f"y{i}", asks=[(0.3, 100)], bids=[]) for i in range(3)}
+    opp = evaluate_event(ev, books, cfg.strategy_a)[0]
+    Executor(cfg, FakeTrader(books, fail_tokens={"y2"}), pf).execute_a1(ev, opp, opp.capital)
+    [r] = pf.open_positions("RESIDUAL")
+    assert [m["token"] for m in r.meta["missing"]] == ["y2"]
+    em = ExitManager(cfg, FakeTrader(books), pf, http=object(), fee_lookup=lambda t: F0)
+    msg = em._residual(r)
+    assert "补齐" in msg
+    [a1] = pf.open_positions("A1")
+    assert len(a1.legs) == 3 and a1.expected_payout == pytest.approx(100) and a1.cost == pytest.approx(90)
+    assert pf.open_positions("RESIDUAL") == []
+
+
+def test_residual_held_to_settlement_instead_of_dumped(setup):
+    cfg, pf = setup
+    ev = _ev()
+    books = {f"y{i}": _book(f"y{i}", asks=[(0.3, 100)], bids=[]) for i in range(3)}
+    opp = evaluate_event(ev, books, cfg.strategy_a)[0]
+    small = cfg.strategy_a.__class__(min_profit_usd=0.1, max_usd_per_opp=15)
+    cfg = replace(cfg, strategy_a=small)
+    opp = evaluate_event(ev, books, cfg.strategy_a)[0]
+    Executor(cfg, FakeTrader(books, fail_tokens={"y2"}), pf).execute_a1(ev, opp, opp.capital)
+    [r] = pf.open_positions("RESIDUAL")
+    pf.db.execute("UPDATE positions SET opened_ts=? WHERE id=?", (time.time() - 3600, r.id))
+    no_y2 = {k: v for k, v in books.items() if k != "y2"}         # 缺腿补不了
+    em = ExitManager(cfg, FakeTrader(no_y2), pf, http=object())
+    [r] = pf.open_positions("RESIDUAL")
+    assert "持有到结算" in em._residual(r)
+    [r] = pf.open_positions("RESIDUAL")
+    assert r.meta["hold"] is True and em._residual(r) is None     # 之后不再甩卖
+
+
+def test_failed_event_cooldown_and_per_event_cap(setup):
+    cfg, pf = setup
+    rm = RiskManager(cfg, pf)
+    pf.record_execution(strategy="A1", event_id="bad", ok=False, rolled_back=True)
+    pf.db.execute("UPDATE executions SET ts=? WHERE event_id='bad'", (time.time() - 3600,))
+    pf.db.commit()
+    assert "失败过" in rm.check(strategy="A1", event_id="bad", capital=10).reason
+    for _ in range(2):
+        pf.open_position(strategy="A1", event_id="full", slug="", title="", legs=[], shares=1, cost=1,
+                         expected_payout=1)
+    assert "已持有" in rm.check(strategy="A1", event_id="full", capital=10).reason
+
+
+def test_unwind_gate_blocks_thin_wide_spread_sets(tmp_path):
+    from pmbot.config import StrategyACfg
+    eng = _engine(tmp_path)
+    ev = _ev()
+    sa = StrategyACfg(min_profit_usd=0.1)
+    wide = {f"y{i}": _book(f"y{i}", asks=[(0.32, 100)], bids=[(0.10, 100)]) for i in range(3)}
+    tight = {f"y{i}": _book(f"y{i}", asks=[(0.32, 100)], bids=[(0.31, 100)]) for i in range(3)}
+    acct = eng.accounts[0]
+    o = evaluate_event(ev, wide, sa)[0]
+    assert "腿不全的期望损失" in eng._unwind_gate(acct, ev, o, wide, o.capital)
+    assert eng._unwind_gate(acct, ev, evaluate_event(ev, tight, sa)[0], tight, o.capital) is None
+
+
+def test_stale_round_does_not_trade(tmp_path, monkeypatch):
+    import pmbot.engine as E
+    from pmbot.config import ScanCfg
+    eng = _engine(tmp_path)
+    eng.cfg = replace(eng.cfg, scan=ScanCfg(stale_round_sec=-1))   # 任何一轮都算过时
+    ev = _ev()
+    books = {f"y{i}": _book(f"y{i}", asks=[(0.3, 100)]) for i in range(3)}
+    eng.events = [ev]
+    monkeypatch.setattr(E, "fetch_books", lambda *a, **k: books)
+    called = []
+    monkeypatch.setattr(eng, "_execute_for", lambda *a, **k: called.append(a))
+    eng._tick(None, 0.0)
+    assert called == []
