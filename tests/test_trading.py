@@ -390,7 +390,7 @@ def test_unwind_gate_blocks_thin_wide_spread_sets(tmp_path):
     eng = _engine(tmp_path)
     ev = _ev()
     sa = StrategyACfg(min_profit_usd=0.1)
-    wide = {f"y{i}": _book(f"y{i}", asks=[(0.32, 100)], bids=[(0.10, 100)]) for i in range(3)}
+    wide = {f"y{i}": _book(f"y{i}", asks=[(0.32, 100)], bids=[(0.02, 100)]) for i in range(3)}
     tight = {f"y{i}": _book(f"y{i}", asks=[(0.32, 100)], bids=[(0.31, 100)]) for i in range(3)}
     acct = eng.accounts[0]
     o = evaluate_event(ev, wide, sa)[0]
@@ -411,3 +411,15 @@ def test_stale_round_does_not_trade(tmp_path, monkeypatch):
     monkeypatch.setattr(eng, "_execute_for", lambda *a, **k: called.append(a))
     eng._tick(None, 0.0)
     assert called == []
+
+
+def test_rollback_breaker_releases_after_window(setup):
+    cfg, pf = setup
+    rm = RiskManager(cfg, pf)
+    for _ in range(5):
+        pf.record_execution(strategy="A1", event_id="z", ok=False, rolled_back=True)
+    pf.db.commit()
+    assert "回滚率" in rm.check(strategy="A1", event_id="new", capital=10).reason
+    pf.db.execute("UPDATE executions SET ts=?", (time.time() - 2 * 86400,))
+    pf.db.commit()
+    assert rm.check(strategy="A1", event_id="new", capital=10).ok

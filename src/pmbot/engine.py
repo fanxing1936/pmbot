@@ -238,8 +238,8 @@ class Engine:
     def _unwind_gate(self, acct: Account, ev, o, books, max_capital: float) -> str | None:
         """把"腿不全"的代价算进去：利润 ≥ 失败概率 × 失败时卖回已买腿要亏的钱，才值得做。
 
-        失败时最坏情况：最难的腿已经先买到，其余腿只买到一部分，要按买一价卖回。
-        这里保守地按"所有腿都按买一价卖回"估算。
+        失败后残留腿会先尝试补齐成整套、或持有到结算（期望价值约为中间价），
+        金额大才按买一价清掉。所以每条腿的代价按"买入均价 − 中间价"估算，最多不超过按买一价卖回的亏损。
         """
         scale = min(1.0, max_capital / o.capital) if o.capital > 0 else 0.0
         shares = o.shares * scale
@@ -247,9 +247,12 @@ class Engine:
         for out, leg in zip(ev.outcomes, o.legs):
             b = books.get(out.yes_token)
             bid = b.bids[0][0] if b and b.bids else 0.0
+            ask = b.asks[0][0] if b and b.asks else leg["worst_price"]
             avg = leg["gross"] / leg["shares"] if leg.get("shares") else leg["worst_price"]
-            unwind += max(0.0, avg - bid) * shares
-        rate, n = acct.pf.leg_fail_rate(self.cfg.risk.rollback_window)
+            mid = (bid + ask) / 2 if bid > 0 else ask / 2
+            unwind += max(0.0, min(avg - mid, avg - bid)) * shares
+        rate, n = acct.pf.leg_fail_rate(self.cfg.risk.rollback_window,
+                                        since=time.time() - self.cfg.risk.rollback_window_sec)
         prior = self.cfg.risk.unwind_fail_prior
         p_fail = (rate * n + prior * 5) / (n + 5)      # 样本少时向先验收缩
         expected_loss = p_fail * unwind

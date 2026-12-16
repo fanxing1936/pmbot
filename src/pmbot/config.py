@@ -147,6 +147,7 @@ class RiskCfg:
     max_total_exposure_pct: float = 0.70
     daily_loss_stop_pct: float = 0.03
     rollback_window: int = 20
+    rollback_window_sec: float = 86400   # 回滚率只看这段时间内的执行，过了时间窗熔断会自动解除
     rollback_rate_stop: float = 0.20
     event_cooldown_sec: float = 60
     fail_cooldown_sec: float = 86400   # 某个事件下单失败（腿不全）后，这么久之内不再碰它

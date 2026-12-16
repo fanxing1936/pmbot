@@ -33,6 +33,7 @@ risk:
   max_total_exposure_pct: 0.70   # 总投入上限
   daily_loss_stop_pct: 0.03      # 当日已实现亏损达到即停止开新仓
   rollback_window: 20            # 统计最近多少次执行
+  rollback_window_sec: 86400     # 回滚率只看最近 24 小时的执行（过了时间窗熔断自动解除）
   rollback_rate_stop: 0.20       # 回滚率超过即暂停策略 A
   event_cooldown_sec: 60         # 同一事件两次执行的最小间隔
   fail_cooldown_sec: 86400       # 某个事件下单失败（腿不全）后，24 小时内不再碰它

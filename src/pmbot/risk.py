@@ -37,7 +37,8 @@ class RiskManager:
         bank = self.pf.bankroll
 
         if strategy.startswith("A"):
-            rate, n = self.pf.rollback_rate(r.rollback_window)
+            # 只看最近一段时间：否则熔断后不再有新执行，回滚率永远降不下来，账户会被永久锁住
+            rate, n = self.pf.rollback_rate(r.rollback_window, since=time.time() - r.rollback_window_sec)
             if n >= 5 and rate > r.rollback_rate_stop:
                 return RiskDecision(False, f"最近 {n} 次执行回滚率 {rate:.0%} 超过上限")
 

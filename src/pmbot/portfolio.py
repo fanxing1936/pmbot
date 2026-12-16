@@ -142,9 +142,9 @@ class Portfolio:
                              (self.mode, start)).fetchone()[0]
         return pnl - rb
 
-    def rollback_rate(self, window: int) -> tuple[float, int]:
-        rows = self.db.execute("SELECT rolled_back FROM executions WHERE mode=? AND strategy LIKE 'A%' "
-                               "ORDER BY id DESC LIMIT ?", (self.mode, window)).fetchall()
+    def rollback_rate(self, window: int, since: float = 0.0) -> tuple[float, int]:
+        rows = self.db.execute("SELECT rolled_back FROM executions WHERE mode=? AND strategy LIKE 'A%' AND ts>=? "
+                               "ORDER BY id DESC LIMIT ?", (self.mode, since, window)).fetchall()
         if not rows:
             return 0.0, 0
         return sum(r[0] for r in rows) / len(rows), len(rows)
@@ -160,10 +160,10 @@ class Portfolio:
                             "AND status='open'", (self.mode, event_id, strategy)).fetchone()
         return r[0]
 
-    def leg_fail_rate(self, window: int) -> tuple[float, int]:
+    def leg_fail_rate(self, window: int, since: float = 0.0) -> tuple[float, int]:
         """最近若干次 A1 执行里，买到一部分腿后失败（需要回滚）的比例。"""
-        rows = self.db.execute("SELECT rolled_back FROM executions WHERE mode=? AND strategy='A1' "
-                               "ORDER BY id DESC LIMIT ?", (self.mode, window)).fetchall()
+        rows = self.db.execute("SELECT rolled_back FROM executions WHERE mode=? AND strategy='A1' AND ts>=? "
+                               "ORDER BY id DESC LIMIT ?", (self.mode, since, window)).fetchall()
         if not rows:
             return 0.0, 0
         return sum(r[0] for r in rows) / len(rows), len(rows)
