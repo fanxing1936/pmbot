@@ -102,7 +102,7 @@ pmbot latency                    # 测到 Polymarket 的延迟（选 VPS 用）
 运行 `pmbot backup init`，会用你本机已登录的 GitHub 账户创建一个**私有**仓库（默认名 `pmbot-data`），之后自动备份：
 
 - 备份时机：每 6 小时一次（防止断电丢数据），加上程序正常退出时一次（Ctrl+C、`pmbot stop`、systemd stop）
-- 备份内容：`scan.db`、`history.db`（压缩后）和 `settings.yaml`。**`.env` 私钥永远不会备份**
+- 备份内容：`scan.db`、`history.db` 和 `settings.yaml`。增量存法：流水数据每 6 小时一个分片，传过的不再重传；恢复时自动拼回完整数据库，并核对行数。**`.env` 私钥永远不会备份**
 - 每台机器单独一个目录，本机和 VPS 的备份互不覆盖
 - 程序会拒绝使用公开仓库做备份，因为交易记录不应该公开
 - 上 VPS 后，先 `gh auth login`，再 `pmbot backup restore --host <本机目录名>`，就能接着本机的数据继续积累
