@@ -356,6 +356,10 @@ class Engine:
         try:
             log.info("首次拉取事件列表中（约 1–2 分钟）……")
             while not self.refreshed.wait(1):
+                if self.cfg.stop_request.exists():   # 首次拉取要一两分钟，这期间也要能停
+                    log.info("收到 pmbot stop 请求，正在退出")
+                    self.cfg.stop_request.unlink(missing_ok=True)
+                    return
                 if self.stop.is_set():
                     return
             if not self.once:

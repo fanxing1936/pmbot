@@ -546,3 +546,16 @@ def test_changing_bankroll_keeps_profit_and_drawdown_honest(tmp_path):
     assert [e for _, e in equity_points(ro_connect(tmp_path / "t.db"), "paper")] == pytest.approx([2407, 2407])
     Portfolio(tmp_path / "t.db", "paper", 2427)                          # 本金没变就不重复记
     assert q.db.execute("SELECT COUNT(*) FROM capital").fetchone()[0] == 2
+
+
+def test_stop_request_works_during_first_fetch(tmp_path, monkeypatch):
+    """回归：首次拉取事件列表的一两分钟里，pmbot stop 曾经不起作用。"""
+    import pmbot.config as C
+    monkeypatch.setattr(C, "ROOT", tmp_path)
+    eng = _engine(tmp_path)
+    monkeypatch.setattr(eng, "_refresher", lambda: None)          # 事件列表一直没拉回来
+    monkeypatch.setattr(eng, "_do_backup", lambda *a, **k: None)
+    monkeypatch.setattr(eng.refreshed, "wait", lambda s: (eng.cfg.stop_request.write_text("stop"), False)[1])
+    t0 = time.time()
+    eng._run()
+    assert time.time() - t0 < 5 and not eng.cfg.stop_request.exists()
