@@ -37,9 +37,9 @@ risk:
   rollback_window: 20            # 统计最近多少次执行
   rollback_window_sec: 86400     # 回滚率只看最近 24 小时的执行（过了时间窗熔断自动解除）
   rollback_rate_stop: 0.20       # 回滚率超过即暂停策略 A
-  event_cooldown_sec: 60         # 同一事件两次执行的最小间隔
+  event_cooldown_sec: 10         # 同一事件两次执行的最小间隔
   fail_cooldown_sec: 86400       # 某个事件下单失败（腿不全）后，24 小时内不再碰它
-  max_open_per_event: 5          # 同一事件最多同时持有几笔 A1
+  max_open_per_event: 10          # 同一事件最多同时持有几笔 A1
   unwind_fail_prior: 0.10        # 估算"腿不全"概率的先验：利润要大于 失败率 × 卖回亏损 才下单
   kill_switch_file: STOP         # 项目根目录下存在这个文件 → 立即停止开仓
 

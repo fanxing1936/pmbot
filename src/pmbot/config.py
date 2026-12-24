@@ -151,9 +151,9 @@ class RiskCfg:
     rollback_window: int = 20
     rollback_window_sec: float = 86400   # 回滚率只看这段时间内的执行，过了时间窗熔断会自动解除
     rollback_rate_stop: float = 0.20
-    event_cooldown_sec: float = 60
+    event_cooldown_sec: float = 10
     fail_cooldown_sec: float = 86400   # 某个事件下单失败（腿不全）后，这么久之内不再碰它
-    max_open_per_event: int = 5        # 同一事件最多同时持有几笔 A1
+    max_open_per_event: int = 10        # 同一事件最多同时持有几笔 A1
     unwind_fail_prior: float = 0.10    # 估算"腿不全"概率的先验（样本少时用）
     kill_switch_file: str = "STOP"
 
