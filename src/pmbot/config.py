@@ -172,7 +172,7 @@ class ExitCfg:
     recycle_when_used: float = 0.80    # 资金占用超过上限的 80% 时，允许不亏本地卖掉低收益整套来腾资金
     residual_timeout_sec: float = 300
     residual_complete_max_loss_pct: float = 0.03   # 补齐缺腿后整套成本最多比兑付高这么多，就补齐
-    residual_hold_max_usd: float = 60              # 卖不掉的残留不超过这个金额就持有到结算，不按买一价甩卖
+    residual_hold_max_usd: float = 0               # 0 = 残留腿一律持有到结算，从不甩卖；>0 = 超过这个金额才按买一价清掉
 
 
 @dataclass(frozen=True)

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..config import Settings
-from ..kline import ro_connect
+from ..kline import ro_connect, equity_points
 
 
 @dataclass
@@ -75,8 +75,7 @@ class Reader:
         v.realized = (r[0] if r else 0) - (rb[2] if rb else 0)
         if rb:
             v.executions, v.rollbacks = rb[0], rb[1]
-        from ..portfolio import VALID_EQUITY
-        pts = self._q(f"SELECT ts, equity FROM equity WHERE mode=? AND {VALID_EQUITY} ORDER BY ts", (mode,))
+        pts = equity_points(self.db, mode) if self.db is not None else []
         v.points = pts
         if pts:
             v.equity = pts[-1][1]

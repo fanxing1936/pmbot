@@ -8,7 +8,7 @@ run:
   paper: true     # 模拟盘（资金 = bankroll_usd）
   shadow: true    # 影子模拟盘（资金 = scan.shadow_bankroll_usd）
 
-bankroll_usd: 1800          # 资金基准：风控百分比都以它为基数；模拟盘的初始资金
+bankroll_usd: 2427          # 资金基准（模拟盘和实盘共用；回测 f(x)=利润−5%×本金 的最高点）：风控百分比都以它为基数；模拟盘的初始资金
 
 scan:
   interval_sec: 5          # 盘口刷新间隔（秒）
@@ -16,14 +16,14 @@ scan:
   books_chunk: 200         # 每次批量拉取盘口的 token 数
   workers: 4               # 并发请求数
   stale_round_sec: 30      # 一轮扫描超过这么久（休眠 / 断网），这一轮的盘口不拿来下单
-  shadow_bankroll_usd: 1500  # 影子模拟盘的初始资金
+  shadow_bankroll_usd: 2427  # 影子模拟盘的本金
 
 strategy_a:                # 互斥（negRisk）整套套利
   enabled: [A1, A3]        # A1 买齐 YES；A3 铸造整套后卖出
   exclude_augmented: true  # 排除含占位结果/Other 的增强型事件
   min_profit_pct: 0.015    # 最低收益率（利润 / 投入）
   min_profit_usd: 0.30     # 单次机会最低绝对利润
-  max_usd_per_opp: 90      # 单个机会最大投入（约为 1800 的 5%）
+  max_usd_per_opp: 121     # 单个机会最大投入（本金的 5%，改本金时要一起改）
   min_hours_to_end: 6      # 距结算太近不做
   max_days_to_end: 180     # A1 持有期上限（A3 当场离场，不受此限）
   min_annualized: 0.15     # 下单门槛：A1 持有到结算的年化至少 15%（扫描照常记录所有机会）
@@ -54,7 +54,7 @@ exits:
   recycle_when_used: 0.80        # 资金占用超过上限的 80% 时，不亏本地卖掉低收益整套，换给更好的机会
   residual_timeout_sec: 300      # 残留腿：先尝试补齐缺腿；超过这个时间仍卖不回买入价，按下面两条处理
   residual_complete_max_loss_pct: 0.03   # 补齐缺腿后整套成本最多比兑付高 3%，就补齐
-  residual_hold_max_usd: 60              # 金额不超过 $60 的残留持有到结算，不按买一价甩卖；超过才清掉
+  residual_hold_max_usd: 0               # 0 = 残留一律持有到结算，从不按买一价甩卖（甩卖会让期望变负）
 
 combos:
   enabled: true

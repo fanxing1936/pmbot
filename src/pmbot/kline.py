@@ -76,10 +76,9 @@ def ro_connect(path: Path) -> sqlite3.Connection:
 
 
 def equity_points(db: sqlite3.Connection, mode: str, since: float = 0) -> list[tuple[float, float]]:
-    from .portfolio import VALID_EQUITY
+    from .portfolio import load_equity
     try:
-        return db.execute(f"SELECT ts, equity FROM equity WHERE mode=? AND ts>=? AND {VALID_EQUITY} ORDER BY ts",
-                          (mode, since)).fetchall()
+        return load_equity(db, mode, since)
     except sqlite3.OperationalError:
         return []
 

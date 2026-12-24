@@ -133,7 +133,8 @@ class ExitManager:
 
         1. 能用不太贵的价格补齐缺的腿 → 补齐，变回一整套（结算必兑付 $1/套）
         2. 能按接近买入价卖回 → 卖回
-        3. 超时后：金额不大 → 持有到结算（期望价值≈成本，不白付买卖价差）；金额大 → 按买一价清掉
+        3. 超时后 → 持有到结算。甩卖要白付约 15% 的价差，会把整个策略的期望变成负数
+           （只有把 residual_hold_max_usd 设成大于 0，超过那个金额的才按买一价清掉）
         """
         m = self._complete_residual(p)
         if m:
@@ -142,7 +143,8 @@ class ExitManager:
             return None   # 已决定持有到结算（结算由 _settle_if_resolved 处理）
         age = time.time() - p.opened_ts
         timed_out = age > self.cfg.exits.residual_timeout_sec
-        if timed_out and p.cost <= self.cfg.exits.residual_hold_max_usd:
+        limit = self.cfg.exits.residual_hold_max_usd
+        if timed_out and (limit <= 0 or p.cost <= limit):
             self.pf.db.execute("UPDATE positions SET meta_json=? WHERE id=?",
                                (json.dumps({**p.meta, "hold": True}, ensure_ascii=False), p.id))
             self.pf.db.commit()

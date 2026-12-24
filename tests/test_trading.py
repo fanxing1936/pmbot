@@ -511,3 +511,38 @@ def test_does_not_recycle_at_a_loss_or_when_settlement_is_near(setup):
 
 def test_does_not_recycle_high_forward_yield(setup):
     assert _recycle_case(setup, bid=0.325, hours=240, filler=0.85) is None           # 10 天后结算，年化 90%+
+
+
+def test_large_residual_is_held_not_dumped(setup):
+    """残留金额再大也不按买一价甩卖：甩卖会把策略的期望变成负数。"""
+    cfg, pf = setup
+    legs = [PosLeg(f"y{i}", f"o{i}", 300, 0.30, "", "") for i in range(2)]
+    pf.open_position(strategy="RESIDUAL", event_id="e1", slug="", title="", legs=legs, shares=0, cost=180,
+                     expected_payout=0, meta={"from": "A1"})
+    pf.db.execute("UPDATE positions SET opened_ts=?", (time.time() - 3600,))
+    tr = FakeTrader({f"y{i}": _book(f"y{i}", bids=[(0.10, 1000)]) for i in range(2)})
+    em = ExitManager(cfg, tr, pf, http=object())
+    assert "持有到结算" in em._residual(pf.open_positions("RESIDUAL")[0])
+    assert em._residual(pf.open_positions("RESIDUAL")[0]) is None and tr.calls == []
+
+
+def test_changing_bankroll_keeps_profit_and_drawdown_honest(tmp_path):
+    from pmbot.kline import equity_points, ro_connect
+    from pmbot.reporting import equity_stats
+    p = Portfolio(tmp_path / "t.db", "paper", 1800)
+    pid = p.open_position(strategy="A1", event_id="e", slug="", title="", legs=[], shares=1, cost=100, expected_payout=110)
+    p.close_position(pid, proceeds=80, status="closed", reason="t")      # 亏 20
+    p.record_equity(0.0)
+    p.db.execute("DELETE FROM capital")                                  # 旧版本的库没有本金记录
+    p.db.commit()
+    p.db.close()
+
+    q = Portfolio(tmp_path / "t.db", "paper", 2427)                      # 加本金后重新打开
+    assert q.cash() == pytest.approx(2427 - 20)
+    q.record_equity(0.0)
+    curve = q.equity_curve()
+    assert [e for _, e in curve] == pytest.approx([2407, 2407])          # 加的钱不算盈利
+    assert equity_stats(curve, 2427)["max_drawdown"] == pytest.approx(20 / 2427)
+    assert [e for _, e in equity_points(ro_connect(tmp_path / "t.db"), "paper")] == pytest.approx([2407, 2407])
+    Portfolio(tmp_path / "t.db", "paper", 2427)                          # 本金没变就不重复记
+    assert q.db.execute("SELECT COUNT(*) FROM capital").fetchone()[0] == 2

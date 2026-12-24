@@ -30,12 +30,36 @@ CREATE TABLE IF NOT EXISTS cash_ledger (
 CREATE TABLE IF NOT EXISTS equity (
   ts REAL, mode TEXT, cash REAL, open_cost REAL, mtm REAL, equity REAL
 );
+CREATE TABLE IF NOT EXISTS capital (
+  ts REAL, mode TEXT, bankroll REAL
+);
 CREATE INDEX IF NOT EXISTS ix_pos_status ON positions(mode, status);
 """
 
 
 # 旧版本断网时会把全部持仓估成 0，写进了假的权益点（数据保留，读取时跳过）
 VALID_EQUITY = "NOT (mtm<=0 AND open_cost>50)"
+
+
+def load_equity(db: sqlite3.Connection, mode: str, since: float = 0) -> list[tuple[float, float]]:
+    """资金曲线，统一换算到当前本金。
+
+    改过本金的话，旧的点要加上之后追加（或减去抽走）的钱，否则加本金会被看成盈利，历史会被看成大回撤。
+    """
+    pts = db.execute(f"SELECT ts, equity FROM equity WHERE mode=? AND ts>=? AND {VALID_EQUITY} ORDER BY ts",
+                     (mode, since)).fetchall()
+    try:
+        caps = db.execute("SELECT ts, bankroll FROM capital WHERE mode=? ORDER BY ts", (mode,)).fetchall()
+    except sqlite3.OperationalError:   # 旧库还没有这张表
+        caps = []
+    if len(caps) < 2:
+        return pts
+    now, out, i = caps[-1][1], [], 0
+    for ts, eq in pts:
+        while i + 1 < len(caps) and caps[i + 1][0] <= ts:
+            i += 1
+        out.append((ts, eq + now - caps[i][1]))
+    return out
 
 
 @dataclass
@@ -73,6 +97,24 @@ class Portfolio:
         self.db.executescript(SCHEMA)
         self.mode = mode
         self.bankroll = bankroll
+        self._note_bankroll()
+
+    def _note_bankroll(self) -> None:
+        """本金变了就记一笔（追加 / 抽走资金），盈亏和回撤才不会算错。"""
+        last = self.db.execute("SELECT bankroll FROM capital WHERE mode=? ORDER BY ts DESC LIMIT 1",
+                               (self.mode,)).fetchone()
+        if last is None:
+            # 第一次记录：旧库里已有资金曲线的话，从最近一个点反推当时的本金
+            r = self.db.execute("SELECT ts, cash FROM equity WHERE mode=? ORDER BY ts DESC LIMIT 1",
+                                (self.mode,)).fetchone()
+            old = self.bankroll if r is None else round(r[1] - self.db.execute(
+                "SELECT COALESCE(SUM(amount),0) FROM cash_ledger WHERE mode=? AND ts<=?",
+                (self.mode, r[0])).fetchone()[0], 2)
+            self.db.execute("INSERT INTO capital VALUES(0,?,?)", (self.mode, old))
+            last = (old,)
+        if abs(last[0] - self.bankroll) > 0.01:
+            self.db.execute("INSERT INTO capital VALUES(?,?,?)", (time.time(), self.mode, self.bankroll))
+        self.db.commit()
 
     # ---------- 写入 ----------
     def open_position(self, *, strategy: str, event_id: str, slug: str, title: str, legs: list[PosLeg],
@@ -202,12 +244,11 @@ class Portfolio:
         self.db.commit()
 
     def equity_curve(self, since: float = 0) -> list[tuple[float, float]]:
-        return self.db.execute(f"SELECT ts, equity FROM equity WHERE mode=? AND ts>=? AND {VALID_EQUITY} ORDER BY ts",
-                               (self.mode, since)).fetchall()
+        return load_equity(self.db, self.mode, since)
 
     def reset_paper(self) -> None:
         if self.mode not in ("paper", "shadow"):
             raise RuntimeError("只能重置模拟账本")
-        for t in ("positions", "executions", "cash_ledger", "equity"):
+        for t in ("positions", "executions", "cash_ledger", "equity", "capital"):
             self.db.execute(f"DELETE FROM {t} WHERE mode=?", (self.mode,))
-        self.db.commit()
+        self._note_bankroll()

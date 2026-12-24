@@ -263,7 +263,8 @@ def cmd_paper_reset(a) -> int:
     if not a.yes and not _confirm(f"清空{name}的全部持仓和记录？（不影响实盘、扫描数据）"):
         return 1
     from .portfolio import Portfolio
-    Portfolio(cfg.db_path, a.account, cfg.bankroll_usd).reset_paper()
+    bank = cfg.scan.shadow_bankroll_usd if a.account == "shadow" else cfg.bankroll_usd
+    Portfolio(cfg.db_path, a.account, bank).reset_paper()
     con.print(f"{name}已重置")
     return 0
 
@@ -279,7 +280,7 @@ def _confirm(q: str) -> bool:
 # ====================================================================== 菜单
 MENU = [
     ("▶  启动模拟盘（paper）", ["run", "--mode", "paper"]),
-    ("🔍 扫描 + 影子模拟盘（scan，1500U 模拟买卖）", ["run", "--mode", "scan"]),
+    ("🔍 扫描 + 影子模拟盘（scan，模拟买卖）", ["run", "--mode", "scan"]),
     ("💰 启动实盘（live）", "live"),
     ("📊 账户与持仓", ["status", "--mode", "all"]),
     ("📈 扫描与组合报表（24 小时）", ["report"]),
