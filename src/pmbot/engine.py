@@ -26,7 +26,7 @@ from .http import Http
 from .ledger import Ledger
 from .portfolio import Portfolio
 from .pricing.fees import FeeSchedule
-from .risk import RiskManager
+from .risk import RiskManager, yield_hurdle
 from .strategies.negrisk_arb import _legs, evaluate_event
 
 log = logging.getLogger("pmbot")
@@ -139,11 +139,16 @@ class Engine:
                 log.error("事件列表拉取失败：%s", e)
             self.stop.wait(self.cfg.scan.events_refresh_sec)
 
+    def _hours_to_end(self, event_id: str) -> float | None:
+        ev = next((e for e in self.events if e.event_id == event_id), None)
+        return ev.hours_to_end() if ev else None
+
     def _exits_loop(self, acct: "Account | None" = None) -> None:
         acct = acct or self.accounts[0]
         pf = Portfolio(self.cfg.db_path, acct.name, acct.bankroll)   # 每个线程独立的数据库连接
         em = ExitManager(self.cfg, acct.trader, pf,
-                         fee_lookup=lambda t: self.fee_by_token.get(t, FeeSchedule(rate=0.05)))
+                         fee_lookup=lambda t: self.fee_by_token.get(t, FeeSchedule(rate=0.05)),
+                         hours_lookup=self._hours_to_end)
         while not self.stop.is_set():
             for m in em.run_once():
                 self.alert(m)
@@ -201,18 +206,13 @@ class Engine:
         if not d.ok:
             self._say((tag, o.strategy, o.event_id, "why"), d.reason, "   [%s] 风控拦截：%s", tag, d.reason)
             return
-        if o.strategy == "A1":
-            ann = o.annualized if o.annualized is not None else o.profit_pct * 365 / sa.max_days_to_end
-            if ann < sa.min_annualized:
-                self._say((tag, o.strategy, o.event_id, "why"), "ann",
-                          "   [%s] 不下单：年化 %.1f%% 低于门槛 %.0f%%（资金要锁到结算）", tag, ann * 100,
-                          sa.min_annualized * 100)
-                return
+        if o.strategy == "A1" and not self._worth_locking(acct, o, sa):
+            return
         # 下单前按这个账户重新拉一次最新盘口再评估：扫描时的盘口可能已经过去几秒
         # （模拟盘的 books() 还会扣掉本账户之前"吃掉"的挂单，避免同一档挂单被重复买到）
         tokens = [x.yes_token for x in ev.outcomes]
         try:
-            fresh = acct.trader.books(tokens)
+            fresh = acct.trader.books(tokens, strict=True)
         except Exception as e:  # noqa: BLE001
             self._say((tag, o.strategy, o.event_id, "why"), "books", "   [%s] 拉取最新盘口失败：%s", tag, e)
             return
@@ -223,6 +223,8 @@ class Engine:
             return
         o = again[0]
         if o.strategy == "A1":
+            if not self._worth_locking(acct, o, sa):   # 价格可能已经变差，按最新盘口再判断一次
+                return
             why = self._unwind_gate(acct, ev, o, fresh, d.max_capital)
             if why:
                 self._say((tag, o.strategy, o.event_id, "why"), "unwind", "   [%s] 不下单：%s", tag, why)
@@ -234,6 +236,18 @@ class Engine:
             self.alert(f"[{tag}] {res.message}")
         else:
             self._say((tag, o.strategy, o.event_id, "why"), res.message, "   [%s] 未执行：%s", tag, res.message)
+
+    def _worth_locking(self, acct: Account, o, sa) -> bool:
+        """期望年化（扣掉整套归零的概率）是否达到当前门槛；门槛随资金占用上升。"""
+        ev_pct = (o.profit - sa.tail_loss_prob * o.proceeds) / o.capital if o.capital > 0 else 0.0
+        hours = o.hours_to_end if o.hours_to_end and o.hours_to_end > 0 else sa.max_days_to_end * 24
+        ann, need = ev_pct * 8760 / hours, yield_hurdle(self.cfg, acct.pf)
+        if ann >= need:
+            return True
+        self._say((acct.name, o.strategy, o.event_id, "why"), "ann",
+                  "   [%s] 不下单：期望年化 %.1f%% 低于当前门槛 %.0f%%（资金占用越高门槛越高）", acct.name,
+                  ann * 100, need * 100)
+        return False
 
     def _unwind_gate(self, acct: Account, ev, o, books, max_capital: float) -> str | None:
         """把"腿不全"的代价算进去：利润 ≥ 失败概率 × 失败时卖回已买腿要亏的钱，才值得做。

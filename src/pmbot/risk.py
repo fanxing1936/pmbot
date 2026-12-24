@@ -15,6 +15,14 @@ class RiskDecision:
     max_capital: float = 0.0
 
 
+def yield_hurdle(cfg: Settings, pf: Portfolio) -> float:
+    """当前的年化门槛。钱多时 15% 就值得做；钱快用满时，低收益的仓位会挤掉后面更好的机会，门槛要更高。"""
+    lo, hi = cfg.strategy_a.min_annualized, cfg.strategy_a.min_annualized_full
+    limit = cfg.risk.max_total_exposure_pct * pf.bankroll
+    used = pf.exposure() / limit if limit > 0 else 1.0
+    return lo + max(0.0, hi - lo) * max(0.0, min(1.0, (used - 0.5) / 0.5))
+
+
 class RiskManager:
     def __init__(self, cfg: Settings, portfolio: Portfolio):
         self.cfg = cfg

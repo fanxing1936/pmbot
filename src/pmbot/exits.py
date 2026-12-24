@@ -12,6 +12,7 @@ from .http import Http
 from .portfolio import Portfolio, Position, PosLeg
 from .pricing.depth import Leg, walk_set
 from .pricing.fees import FeeSchedule
+from .risk import yield_hurdle
 
 log = logging.getLogger(__name__)
 RESOLUTION_CHECK_SEC = 600
@@ -19,7 +20,7 @@ RESOLUTION_CHECK_SEC = 600
 
 class ExitManager:
     def __init__(self, cfg: Settings, trader: Trader, portfolio: Portfolio, http: Http | None = None,
-                 fee_lookup=None):
+                 fee_lookup=None, hours_lookup=None):
         self.cfg = cfg
         self.trader = trader
         self.pf = portfolio
@@ -27,6 +28,8 @@ class ExitManager:
         self._last_res_check: dict[int, float] = {}
         # token -> FeeSchedule（由引擎从事件列表提供；查不到按 0.05 保守估计）
         self.fee_lookup = fee_lookup or (lambda token: FeeSchedule(rate=0.05))
+        # event_id -> 距离结算的小时数（查不到返回 None，就不做"换仓"判断）
+        self.hours_lookup = hours_lookup or (lambda event_id: None)
 
     def run_once(self) -> list[str]:
         msgs: list[str] = []
@@ -53,10 +56,13 @@ class ExitManager:
         return msgs
 
     def mark_to_market(self) -> float:
-        """持仓按当前买盘逐档卖出的扣费价值（保守估计）。组合没有公开盘口，按成本计。"""
+        """持仓按当前买盘逐档卖出的扣费价值（保守估计）。组合没有公开盘口，按成本计。
+
+        盘口没拉全就抛异常，这一次不记资金曲线：断网时持仓并没有变成 0。
+        """
         pos = self.pf.open_positions()
         tokens = [l.token for p in pos if p.strategy != "COMBO" for l in p.legs]
-        books = self.trader.books(tokens) if tokens else {}
+        books = self.trader.books(tokens, strict=True) if tokens else {}
         total = 0.0
         for p in pos:
             if p.strategy == "COMBO":
@@ -85,15 +91,20 @@ class ExitManager:
             return None  # 深度不够一次性卖完整套
         potential = p.expected_payout - p.cost
         gain = fill.net - p.cost
-        if potential <= 0 or gain < self.cfg.exits.a1_capture_ratio * potential:
+        if potential <= 0:
             return None
+        reason = "A1 提前止盈"
+        if gain < self.cfg.exits.a1_capture_ratio * potential:
+            if not self._should_recycle(p, fill.net, gain):
+                return None
+            reason = "A1 换仓离场"
         orders = [OrderReq(l.token, "SELL", acc["worst_price"], round(p.shares, 2), self.fee_lookup(l.token), "FOK")
                   for l, acc in zip(p.legs, fill.per_leg)]
         fills = self.trader.post_batch(orders)
         sold = sum(f.notional - f.fee for f in fills if f.ok)
         if all(f.ok for f in fills):
-            pnl = self.pf.close_position(p.id, proceeds=sold, status="closed", reason="A1 提前止盈")
-            return f"#{p.id} A1 提前止盈：收入 ${sold:.2f}，盈亏 ${pnl:+.2f}（{p.title[:40]}）"
+            pnl = self.pf.close_position(p.id, proceeds=sold, status="closed", reason=reason)
+            return f"#{p.id} {reason}：收入 ${sold:.2f}，盈亏 ${pnl:+.2f}（{p.title[:40]}）"
         # 部分卖出：卖掉的入账，剩下的变残留
         unsold = [l for l, f in zip(p.legs, fills) if not f.ok]
         basis = p.cost * len(unsold) / len(p.legs)
@@ -101,6 +112,20 @@ class ExitManager:
         self.pf.open_position(strategy="RESIDUAL", event_id=p.event_id, slug=p.slug, title=p.title, legs=unsold,
                               shares=0, cost=basis, expected_payout=0, meta={"from": "A1 止盈"})
         return f"#{p.id} A1 止盈只成交部分腿，{len(unsold)} 条转为残留"
+
+    def _should_recycle(self, p: Position, exit_value: float, gain: float) -> bool:
+        """资金紧张时，不亏本就能卖掉、而且继续持有的年化已低于当前门槛的整套 → 卖掉，把钱换给更好的机会。
+
+        继续持有的年化按"现在能卖到的钱"算，不看当初的成本。
+        """
+        cap = self.cfg.risk.max_total_exposure_pct * self.pf.bankroll
+        if gain < 0 or exit_value <= 0 or self.pf.exposure() < self.cfg.exits.recycle_when_used * cap:
+            return False
+        hours = self.hours_lookup(p.event_id)
+        if not hours or hours <= 0:
+            return False
+        forward = (p.expected_payout - exit_value) / exit_value * 8760 / hours
+        return forward < yield_hurdle(self.cfg, self.pf)
 
     # ---------------------------------------------------------- 残留清理
     def _residual(self, p: Position) -> str | None:

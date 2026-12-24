@@ -38,14 +38,20 @@ def parse_book(b: dict) -> Book:
     )
 
 
-def fetch_books(http: Http, tokens: list[str], chunk: int = 200, workers: int = 4) -> dict[str, Book]:
-    """返回 token -> Book。没有挂单的 token 不会出现在结果里。"""
+def fetch_books(http: Http, tokens: list[str], chunk: int = 200, workers: int = 4,
+                strict: bool = False) -> dict[str, Book]:
+    """返回 token -> Book。没有挂单的 token 不会出现在结果里。
+
+    strict=True：有任何一批没拉到就抛 RuntimeError，避免把"断网"误当成"没有挂单"。
+    """
     chunks = [tokens[i:i + chunk] for i in range(0, len(tokens), chunk)]
 
     def one(ch: list[str]) -> list[dict]:
         try:
             return http.post(f"{CLOB}/books", json=[{"token_id": t} for t in ch]) or []
         except RuntimeError as e:
+            if strict:
+                raise
             log.warning("盘口批次失败：%s", e)
             return []
 

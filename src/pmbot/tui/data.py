@@ -75,7 +75,8 @@ class Reader:
         v.realized = (r[0] if r else 0) - (rb[2] if rb else 0)
         if rb:
             v.executions, v.rollbacks = rb[0], rb[1]
-        pts = self._q("SELECT ts, equity FROM equity WHERE mode=? ORDER BY ts", (mode,))
+        from ..portfolio import VALID_EQUITY
+        pts = self._q(f"SELECT ts, equity FROM equity WHERE mode=? AND {VALID_EQUITY} ORDER BY ts", (mode,))
         v.points = pts
         if pts:
             v.equity = pts[-1][1]

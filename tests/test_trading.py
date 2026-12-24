@@ -11,7 +11,7 @@ from pmbot.execution.executor import Executor
 from pmbot.execution.traders import Fill, OrderReq, simulate_fill
 from pmbot.exits import ExitManager
 from pmbot.history.store import Calibrator, HistoryStore
-from pmbot.portfolio import Portfolio
+from pmbot.portfolio import Portfolio, PosLeg
 from pmbot.pricing.fees import FeeSchedule
 from pmbot.risk import RiskManager
 from pmbot.strategies.negrisk_arb import evaluate_event
@@ -28,7 +28,7 @@ class FakeTrader:
         self.fail = set(fail_tokens)
         self.calls = []
 
-    def books(self, tokens):
+    def books(self, tokens, strict=False):
         return {t: self._books[t] for t in tokens if t in self._books}
 
     def post_batch(self, orders):
@@ -423,3 +423,91 @@ def test_rollback_breaker_releases_after_window(setup):
     pf.db.execute("UPDATE executions SET ts=?", (time.time() - 2 * 86400,))
     pf.db.commit()
     assert rm.check(strategy="A1", event_id="new", capital=10).ok
+
+
+# ---------------------------------------------------------------- 按论文结论的微调
+def test_hurdle_rises_as_capital_fills_up(setup):
+    from pmbot.risk import yield_hurdle
+    cfg, pf = setup
+    cap = cfg.risk.max_total_exposure_pct * pf.bankroll
+    assert yield_hurdle(cfg, pf) == pytest.approx(0.15)
+    kw = dict(strategy="A1", slug="", title="", legs=[], shares=1, expected_payout=1)
+    pf.open_position(event_id="a", cost=cap * 0.5, **kw)
+    assert yield_hurdle(cfg, pf) == pytest.approx(0.15)
+    pf.open_position(event_id="b", cost=cap * 0.25, **kw)
+    assert yield_hurdle(cfg, pf) == pytest.approx(0.225)
+    pf.open_position(event_id="c", cost=cap * 0.25, **kw)
+    assert yield_hurdle(cfg, pf) == pytest.approx(0.30)
+
+
+def test_worth_locking_subtracts_tail_probability(tmp_path):
+    eng = _engine(tmp_path)
+    ev = _ev()
+    books = {f"y{i}": _book(f"y{i}", asks=[(0.327, 100)]) for i in range(3)}      # 成本 0.981，利润约 1.94%
+    sa = StrategyACfg(min_profit_usd=0.1)
+    o = evaluate_event(ev, books, sa)[0]
+    o.hours_to_end = 8760 * o.profit_pct / 0.155                                  # 不扣尾部风险时年化 15.5%
+    assert not eng._worth_locking(eng.accounts[0], o, sa)
+    assert eng._worth_locking(eng.accounts[0], o, replace(sa, tail_loss_prob=0.0))
+
+
+def test_network_failure_is_not_recorded_as_zero_equity(setup):
+    cfg, pf = setup
+    pf.open_position(strategy="A1", event_id="e1", slug="", title="", shares=100, cost=600, expected_payout=700,
+                     legs=[PosLeg("y0", "o0", 100, 0.3, "", "")])
+
+    class Down(FakeTrader):
+        def books(self, tokens, strict=False):
+            if strict:
+                raise RuntimeError("断网")
+            return {}
+
+    ExitManager(cfg, Down({}), pf, http=object()).run_once()
+    assert pf.equity_curve() == []
+    pf.record_equity(0.0)                       # 旧版本留下的假点：保留在库里，但读取时跳过
+    assert pf.equity_curve() == []
+    pf.record_equity(590.0)
+    assert [round(e) for _, e in pf.equity_curve()] == [1790]
+
+
+def test_fetch_books_strict_raises_on_failed_batch():
+    from pmbot.data.books import fetch_books
+
+    class Bad:
+        def post(self, *a, **k):
+            raise RuntimeError("SSL EOF")
+
+    assert fetch_books(Bad(), ["a"]) == {}
+    with pytest.raises(RuntimeError):
+        fetch_books(Bad(), ["a"], strict=True)
+
+
+def _recycle_case(setup, *, bid, hours, filler):
+    cfg, pf = setup
+    cap = cfg.risk.max_total_exposure_pct * pf.bankroll
+    legs = [PosLeg(f"y{i}", f"o{i}", 100, 0.32, "", "") for i in range(3)]
+    pf.open_position(strategy="A1", event_id="e1", slug="", title="", legs=legs, shares=100, cost=96,
+                     expected_payout=100)
+    pf.open_position(strategy="A1", event_id="x", slug="", title="", legs=[], shares=1, cost=cap * filler,
+                     expected_payout=1)
+    books = {f"y{i}": _book(f"y{i}", bids=[(bid, 200)]) for i in range(3)}
+    em = ExitManager(cfg, FakeTrader(books), pf, http=object(), fee_lookup=lambda t: F0,
+                     hours_lookup=lambda e: hours)
+    return em._a1_take_profit(pf.open_positions("A1")[0])
+
+
+def test_recycles_low_yield_set_only_when_capital_is_tight(setup):
+    # 能卖 97.5（成本 96）；再拿 100 天只多赚 2.5 → 年化约 9%
+    assert _recycle_case(setup, bid=0.325, hours=2400, filler=0.2) is None          # 资金宽松：继续持有
+
+
+def test_recycles_low_yield_set_when_tight(setup):
+    assert "换仓离场" in _recycle_case(setup, bid=0.325, hours=2400, filler=0.85)
+
+
+def test_does_not_recycle_at_a_loss_or_when_settlement_is_near(setup):
+    assert _recycle_case(setup, bid=0.31, hours=2400, filler=0.85) is None           # 卖了会亏
+
+
+def test_does_not_recycle_high_forward_yield(setup):
+    assert _recycle_case(setup, bid=0.325, hours=240, filler=0.85) is None           # 10 天后结算，年化 90%+

@@ -139,6 +139,8 @@ class StrategyACfg:
     min_hours_to_end: float = 6
     max_days_to_end: float = 180
     min_annualized: float = 0.15       # 下单门槛：A1 持有到结算的年化至少这么多（扫描照常记录所有机会）
+    min_annualized_full: float = 0.30  # 资金快用满时的门槛：占用过半后从上面那个值线性升到这里
+    tail_loss_prob: float = 0.002      # 整套归零（所有结果都判 NO）的概率，从每笔期望利润里扣掉
 
 
 @dataclass(frozen=True)
@@ -167,6 +169,7 @@ class ExecCfg:
 class ExitCfg:
     check_interval_sec: float = 30
     a1_capture_ratio: float = 0.80
+    recycle_when_used: float = 0.80    # 资金占用超过上限的 80% 时，允许不亏本地卖掉低收益整套来腾资金
     residual_timeout_sec: float = 300
     residual_complete_max_loss_pct: float = 0.03   # 补齐缺腿后整套成本最多比兑付高这么多，就补齐
     residual_hold_max_usd: float = 60              # 卖不掉的残留不超过这个金额就持有到结算，不按买一价甩卖

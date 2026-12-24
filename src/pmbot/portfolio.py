@@ -34,6 +34,10 @@ CREATE INDEX IF NOT EXISTS ix_pos_status ON positions(mode, status);
 """
 
 
+# 旧版本断网时会把全部持仓估成 0，写进了假的权益点（数据保留，读取时跳过）
+VALID_EQUITY = "NOT (mtm<=0 AND open_cost>50)"
+
+
 @dataclass
 class PosLeg:
     token: str
@@ -198,7 +202,7 @@ class Portfolio:
         self.db.commit()
 
     def equity_curve(self, since: float = 0) -> list[tuple[float, float]]:
-        return self.db.execute("SELECT ts, equity FROM equity WHERE mode=? AND ts>=? ORDER BY ts",
+        return self.db.execute(f"SELECT ts, equity FROM equity WHERE mode=? AND ts>=? AND {VALID_EQUITY} ORDER BY ts",
                                (self.mode, since)).fetchall()
 
     def reset_paper(self) -> None:

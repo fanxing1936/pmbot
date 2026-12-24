@@ -48,7 +48,7 @@ class Fill:
 class Trader(Protocol):
     is_live: bool
 
-    def books(self, tokens: list[str]) -> dict[str, Book]: ...
+    def books(self, tokens: list[str], strict: bool = False) -> dict[str, Book]: ...
     def post_batch(self, orders: list[OrderReq]) -> list[Fill]: ...
     def split(self, condition_id: str, amount: float) -> None: ...
     def convert(self, neg_risk_market_id: str, index_set: int, amount: float) -> None: ...
@@ -91,8 +91,8 @@ class PaperTrader:
             path = ROOT / "data" / f"consumed_{account}.json"
         self.consumed = ConsumedLiquidity(path=path)   # 模拟成交吃掉的挂单，之后一段时间内从盘口里扣掉
 
-    def books(self, tokens: list[str]) -> dict[str, Book]:
-        return self.consumed.apply_all(fetch_books(self.http, tokens, workers=2))
+    def books(self, tokens: list[str], strict: bool = False) -> dict[str, Book]:
+        return self.consumed.apply_all(fetch_books(self.http, tokens, workers=2, strict=strict))
 
     def post_batch(self, orders: list[OrderReq]) -> list[Fill]:
         bk = self.books(list({o.token for o in orders}))
@@ -143,8 +143,8 @@ class LiveTrader:
         self.client = SecureClient.create(**kw)
         self.http = Http()
 
-    def books(self, tokens: list[str]) -> dict[str, Book]:
-        return fetch_books(self.http, tokens, workers=2)
+    def books(self, tokens: list[str], strict: bool = False) -> dict[str, Book]:
+        return fetch_books(self.http, tokens, workers=2, strict=strict)
 
     def post_batch(self, orders: list[OrderReq]) -> list[Fill]:
         out: list[Fill] = []
