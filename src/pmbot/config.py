@@ -134,12 +134,12 @@ class StrategyACfg:
     enabled: tuple = ("A1", "A3")
     exclude_augmented: bool = True
     min_profit_pct: float = 0.015
-    min_profit_usd: float = 0.5
+    min_profit_usd: float = 0.3
     max_usd_per_opp: float = 90
     min_hours_to_end: float = 6
     max_days_to_end: float = 180
     min_annualized: float = 0.15       # 下单门槛：A1 持有到结算的年化至少这么多（扫描照常记录所有机会）
-    min_annualized_full: float = 0.30  # 资金快用满时的门槛：占用过半后从上面那个值线性升到这里
+    min_annualized_full: float = 0.50  # 资金快用满时的门槛：占用过半后从上面那个值线性升到这里
     tail_loss_prob: float = 0.002      # 整套归零（所有结果都判 NO）的概率，从每笔期望利润里扣掉
 
 
@@ -153,7 +153,7 @@ class RiskCfg:
     rollback_rate_stop: float = 0.20
     event_cooldown_sec: float = 60
     fail_cooldown_sec: float = 86400   # 某个事件下单失败（腿不全）后，这么久之内不再碰它
-    max_open_per_event: int = 2        # 同一事件最多同时持有几笔 A1
+    max_open_per_event: int = 5        # 同一事件最多同时持有几笔 A1
     unwind_fail_prior: float = 0.10    # 估算"腿不全"概率的先验（样本少时用）
     kill_switch_file: str = "STOP"
 

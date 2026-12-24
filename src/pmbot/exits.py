@@ -12,7 +12,6 @@ from .http import Http
 from .portfolio import Portfolio, Position, PosLeg
 from .pricing.depth import Leg, walk_set
 from .pricing.fees import FeeSchedule
-from .risk import yield_hurdle
 
 log = logging.getLogger(__name__)
 RESOLUTION_CHECK_SEC = 600
@@ -114,7 +113,7 @@ class ExitManager:
         return f"#{p.id} A1 止盈只成交部分腿，{len(unsold)} 条转为残留"
 
     def _should_recycle(self, p: Position, exit_value: float, gain: float) -> bool:
-        """资金紧张时，不亏本就能卖掉、而且继续持有的年化已低于当前门槛的整套 → 卖掉，把钱换给更好的机会。
+        """资金紧张时，不亏本就能卖掉、而且继续持有的年化已低于基准门槛的整套 → 卖掉，把钱换给更好的机会。
 
         继续持有的年化按"现在能卖到的钱"算，不看当初的成本。
         """
@@ -125,7 +124,8 @@ class ExitManager:
         if not hours or hours <= 0:
             return False
         forward = (p.expected_payout - exit_value) / exit_value * 8760 / hours
-        return forward < yield_hurdle(self.cfg, self.pf)
+        # 用基准门槛，不用随占用上升的门槛：卖掉后不一定马上有更好的机会，这条规则也没有历史买盘可以验证
+        return forward < self.cfg.strategy_a.min_annualized
 
     # ---------------------------------------------------------- 残留清理
     def _residual(self, p: Position) -> str | None:

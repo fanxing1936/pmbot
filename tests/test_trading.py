@@ -379,7 +379,7 @@ def test_failed_event_cooldown_and_per_event_cap(setup):
     pf.db.execute("UPDATE executions SET ts=? WHERE event_id='bad'", (time.time() - 3600,))
     pf.db.commit()
     assert "失败过" in rm.check(strategy="A1", event_id="bad", capital=10).reason
-    for _ in range(2):
+    for _ in range(cfg.risk.max_open_per_event):
         pf.open_position(strategy="A1", event_id="full", slug="", title="", legs=[], shares=1, cost=1,
                          expected_payout=1)
     assert "已持有" in rm.check(strategy="A1", event_id="full", capital=10).reason
@@ -435,9 +435,9 @@ def test_hurdle_rises_as_capital_fills_up(setup):
     pf.open_position(event_id="a", cost=cap * 0.5, **kw)
     assert yield_hurdle(cfg, pf) == pytest.approx(0.15)
     pf.open_position(event_id="b", cost=cap * 0.25, **kw)
-    assert yield_hurdle(cfg, pf) == pytest.approx(0.225)
+    assert yield_hurdle(cfg, pf) == pytest.approx(0.325)
     pf.open_position(event_id="c", cost=cap * 0.25, **kw)
-    assert yield_hurdle(cfg, pf) == pytest.approx(0.30)
+    assert yield_hurdle(cfg, pf) == pytest.approx(0.50)
 
 
 def test_worth_locking_subtracts_tail_probability(tmp_path):
